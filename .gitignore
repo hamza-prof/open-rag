@@ -31,9 +31,5 @@ Thumbs.db
 data/
 *.sqlite3
 
-/docs
-CLAUDE.md
-ARCHITECTURE.md
-PROGRESS.md
-PROJECT-STRUCTURE.md
-STUDY.md
+# Logfire (local telemetry buffer)
+.logfire/

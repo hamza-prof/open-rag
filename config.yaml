@@ -1,0 +1,20 @@
+# OpenRAG pipeline config (baseline; env vars override per environment).
+pipeline:
+  source:
+    type: local
+    path: ./data
+  parser:
+    type: markdown
+  chunker:
+    type: recursive
+    chunk_size: 1024
+    overlap: 128
+  embedder:
+    type: ollama
+    host: http://localhost:11434
+    model: nomic-embed-text
+  store:
+    type: qdrant
+    host: localhost
+    grpc_port: 6334
+    collection: openrag
