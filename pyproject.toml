@@ -1,0 +1,92 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "open-rag"
+version = "0.1.0"
+description = "OpenRAG — a production-grade, open-source RAG ingestion framework."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { file = "LICENSE" }
+authors = [{ name = "OpenRAG" }]
+dependencies = [
+  "fastapi",
+  "uvicorn[standard]",
+  "pydantic>=2.5",
+  "pydantic-settings>=2.5",
+  "pyyaml",
+  "logfire",
+  "httpx",
+  "tenacity",
+  "anyio",
+  "ollama",
+  "openai",
+  "tiktoken",
+  "qdrant-client>=1.12",
+]
+
+[project.optional-dependencies]
+# Heavy parser libs (docling pulls torch, ~GBs). Not needed for the skeleton;
+# install with: pip install -e ".[parsers]" (added at M5).
+parsers = [
+  "docling",
+  "markdown-it-py",
+  "mdit-py-plugins",
+  "trafilatura>=2.0",
+  "python-docx",
+  "charset-normalizer",
+  "beautifulsoup4",
+  "lxml",
+]
+dev = [
+  "pytest>=8",
+  "pytest-asyncio>=0.24",
+  "pytest-cov",
+  "ruff",
+  "mypy",
+  "testcontainers[qdrant]",
+]
+
+# Built-in plugins self-register via @register; external packages use these groups.
+# Targets do not exist until later milestones — entry points are metadata strings,
+# not imported at install time, so this is safe for M1.
+[project.entry-points."openrag.parsers"]
+markdown = "open_rag.parsers.markdown:MarkdownParser"
+pdf = "open_rag.parsers.pdf:PDFParser"
+html = "open_rag.parsers.html:HTMLParser"
+docx = "open_rag.parsers.docx:DocxParser"
+txt = "open_rag.parsers.txt:TxtParser"
+
+[project.entry-points."openrag.embedders"]
+ollama = "open_rag.embedders.ollama:OllamaEmbedder"
+openai = "open_rag.embedders.openai:OpenAIEmbedder"
+
+[project.entry-points."openrag.stores"]
+qdrant = "open_rag.stores.qdrant:QdrantVectorStore"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/open_rag"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+# Don't let the formatter rewrite the Python code-fence sketches in plan/docs.
+extend-exclude = ["docs"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "ANN"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["ANN"]  # test functions need no return annotations
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+packages = ["open_rag"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+addopts = "-ra"

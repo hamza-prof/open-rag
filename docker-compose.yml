@@ -1,0 +1,33 @@
+services:
+  qdrant:
+    image: qdrant/qdrant:v1.16.2
+    ports:
+      - "6333:6333"  # REST
+      - "6334:6334"  # gRPC
+    volumes:
+      - qdrant_data:/qdrant/storage
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/localhost/6333'"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # App service is not started in M1 (open_rag.api.main arrives at M11).
+  # Brought up from M11 onward.
+  app:
+    build: .
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    volumes:
+      - ./data:/data
+      - ./config.yaml:/app/config.yaml:ro
+    depends_on:
+      qdrant:
+        condition: service_healthy
+    profiles:
+      - app
+
+volumes:
+  qdrant_data: {}
