@@ -1,0 +1,284 @@
+"""Per-provider Pydantic config models + discriminated-union aliases + ``PipelineConfig``.
+
+All models here are plain ``BaseModel`` (NOT ``BaseSettings`` — pydantic-settings pitfall). Each
+stage's config is a discriminated union keyed on the ``type`` Literal; the union aliases
+(``SourceConfig``, ``ParserConfig``, …) are what ``PipelineConfig`` and ``Settings`` reference.
+
+M3 defines the **config data models only**. The ``fake`` members resolve now (their plugins are
+registered in ``tests/contracts/fakes.py``); every real-provider config (``local``, ``markdown``,
+``ollama``, ``qdrant``, …) is pure data that parses today but resolves to a plugin only once its
+milestone ``@register``s it (M4–M9). ``SemanticChunkerConfig`` is defined here so ``type: semantic``
+is a valid, parseable discriminator even though the *implementation* is deferred (Phase 1+/3) — the
+registry fail-fasts with "not registered" until then. This mirrors ``ollama``/``qdrant`` existing
+before their plugins.
+
+Field shapes come from the implementation plan §7. Secrets (edge 8.5):
+``OpenAIEmbedderConfig.api_key`` is a ``SecretStr`` so no dump/repr leaks
+the plaintext.
+"""
+
+from __future__ import annotations
+
+from typing import Annotated, Any, Literal
+
+from pydantic import BaseModel, Field, SecretStr
+
+__all__ = [
+    # source
+    "LocalSourceConfig",
+    "UploadSourceConfig",
+    "FakeSourceConfig",
+    "SourceConfig",
+    # parser
+    "MarkdownParserConfig",
+    "PdfParserConfig",
+    "HtmlParserConfig",
+    "DocxParserConfig",
+    "TxtParserConfig",
+    "FakeParserConfig",
+    "ParserConfig",
+    # metadata
+    "DefaultMetadataConfig",
+    "FakeMetadataConfig",
+    "MetadataConfig",
+    # chunker
+    "RecursiveChunkerConfig",
+    "FixedChunkerConfig",
+    "SectionChunkerConfig",
+    "SemanticChunkerConfig",
+    "FakeChunkerConfig",
+    "ChunkerConfig",
+    # embedder
+    "OllamaEmbedderConfig",
+    "OpenAIEmbedderConfig",
+    "FakeEmbedderConfig",
+    "EmbedderConfig",
+    # store
+    "QdrantStoreConfig",
+    "FakeStoreConfig",
+    "StoreConfig",
+    # top-level
+    "PipelineConfig",
+]
+
+
+# ---------------------------------------------------------------------------
+# Source
+# ---------------------------------------------------------------------------
+
+
+class LocalSourceConfig(BaseModel):
+    type: Literal["local"] = "local"
+    path: str
+    extensions: list[str] = Field(default_factory=list)
+    follow_symlinks: bool = False
+
+
+class UploadSourceConfig(BaseModel):
+    type: Literal["upload"] = "upload"
+    upload_dir: str
+
+
+class FakeSourceConfig(BaseModel):
+    type: Literal["fake"] = "fake"
+    docs: list[dict[str, Any]] = Field(default_factory=list)
+
+
+SourceConfig = Annotated[
+    LocalSourceConfig | UploadSourceConfig | FakeSourceConfig,
+    Field(discriminator="type"),
+]
+
+
+# ---------------------------------------------------------------------------
+# Parser
+# ---------------------------------------------------------------------------
+
+
+class MarkdownParserConfig(BaseModel):
+    type: Literal["markdown"] = "markdown"
+    frontmatter: bool = True
+
+
+class PdfParserConfig(BaseModel):
+    type: Literal["pdf"] = "pdf"
+    ocr_enabled: bool = True
+    page_numbers: list[int] | None = None
+
+
+class HtmlParserConfig(BaseModel):
+    type: Literal["html"] = "html"
+    include_boilerplate: bool = False
+
+
+class DocxParserConfig(BaseModel):
+    type: Literal["docx"] = "docx"
+    include_tables: bool = True
+
+
+class TxtParserConfig(BaseModel):
+    type: Literal["txt"] = "txt"
+
+
+class FakeParserConfig(BaseModel):
+    type: Literal["fake"] = "fake"
+    parser_version: str = "fake:0.1"
+
+
+ParserConfig = Annotated[
+    MarkdownParserConfig
+    | PdfParserConfig
+    | HtmlParserConfig
+    | DocxParserConfig
+    | TxtParserConfig
+    | FakeParserConfig,
+    Field(discriminator="type"),
+]
+
+
+# ---------------------------------------------------------------------------
+# Metadata
+# ---------------------------------------------------------------------------
+
+
+class DefaultMetadataConfig(BaseModel):
+    type: Literal["default"] = "default"
+    tags: list[str] = Field(default_factory=list)
+
+
+class FakeMetadataConfig(BaseModel):
+    type: Literal["fake"] = "fake"
+
+
+MetadataConfig = Annotated[
+    DefaultMetadataConfig | FakeMetadataConfig,
+    Field(discriminator="type"),
+]
+
+
+# ---------------------------------------------------------------------------
+# Chunker
+# ---------------------------------------------------------------------------
+
+
+class RecursiveChunkerConfig(BaseModel):
+    type: Literal["recursive"] = "recursive"
+    chunk_size: int = 1024
+    overlap: int = 128
+    tokenizer: str = "cl100k_base"
+
+
+class FixedChunkerConfig(BaseModel):
+    type: Literal["fixed"] = "fixed"
+    chunk_size: int
+    overlap: int = 0
+
+
+class SectionChunkerConfig(BaseModel):
+    type: Literal["section"] = "section"
+    max_chunk_size: int = 1024
+
+
+class SemanticChunkerConfig(BaseModel):
+    """Config for the (deferred) semantic chunker. The *implementation* is non-deterministic and
+    gated to Phase 1+/3, but the config data model lives here so ``type: semantic`` is a valid,
+    parseable discriminator. The registry fail-fasts with "not registered" until the impl lands."""
+
+    type: Literal["semantic"] = "semantic"
+    embed_model: str
+    max_chunk_size: int = 1024
+    similarity_threshold: float = 0.5
+    tokenizer: str = "cl100k_base"
+    strategy_version: str = "semantic:0.1"
+
+
+class FakeChunkerConfig(BaseModel):
+    type: Literal["fake"] = "fake"
+    strategy_version: str = "fake-chunk:0.1"
+
+
+ChunkerConfig = Annotated[
+    RecursiveChunkerConfig
+    | FixedChunkerConfig
+    | SectionChunkerConfig
+    | SemanticChunkerConfig
+    | FakeChunkerConfig,
+    Field(discriminator="type"),
+]
+
+
+# ---------------------------------------------------------------------------
+# Embedder
+# ---------------------------------------------------------------------------
+
+
+class OllamaEmbedderConfig(BaseModel):
+    """Ollama embedder config. Defaults (host/model/dim) are required so a config with ``type:
+    ollama`` alone loads — this is what makes edges 8.3 (env override) and 8.6 (fail-fast on an
+    unregistered-but-valid type) exercisable without extra fields."""
+
+    type: Literal["ollama"] = "ollama"
+    host: str = "http://localhost:11434"
+    model: str = "nomic-embed-text"
+    dim: int = 768
+    normalized: bool = True
+    max_inputs_per_request: int = 64
+
+
+class OpenAIEmbedderConfig(BaseModel):
+    type: Literal["openai"] = "openai"
+    model: str = "text-embedding-3-small"
+    dim: int = 1536
+    api_key: SecretStr | None = None
+    max_inputs_per_request: int = 512
+
+
+class FakeEmbedderConfig(BaseModel):
+    type: Literal["fake"] = "fake"
+    dim: int = 8
+    model_version: str = "fake-embed:0.1"
+
+
+EmbedderConfig = Annotated[
+    OllamaEmbedderConfig | OpenAIEmbedderConfig | FakeEmbedderConfig,
+    Field(discriminator="type"),
+]
+
+
+# ---------------------------------------------------------------------------
+# Store
+# ---------------------------------------------------------------------------
+
+
+class QdrantStoreConfig(BaseModel):
+    type: Literal["qdrant"] = "qdrant"
+    host: str
+    grpc_port: int = 6334
+    prefer_grpc: bool = True
+    collection: str
+    distance: Literal["cosine"] = "cosine"
+    hnsw_m: int = 16
+    hnsw_ef_construct: int = 200
+    hnsw_ef_search: int = 128
+    quantization: Literal["scalar", "none"] = "scalar"
+
+
+class FakeStoreConfig(BaseModel):
+    type: Literal["fake"] = "fake"
+
+
+StoreConfig = Annotated[QdrantStoreConfig | FakeStoreConfig, Field(discriminator="type")]
+
+
+# ---------------------------------------------------------------------------
+# Top-level pipeline
+# ---------------------------------------------------------------------------
+
+
+class PipelineConfig(BaseModel):
+    source: SourceConfig
+    parser: ParserConfig
+    metadata: MetadataConfig = Field(default_factory=lambda: DefaultMetadataConfig())
+    chunker: ChunkerConfig
+    embedder: EmbedderConfig
+    store: StoreConfig
