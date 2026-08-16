@@ -14,8 +14,8 @@ the issues faced *in this phase*.
 
 ## Phase-level status
 
-- **Phase 1 overall:** in progress (M1 done)
-- **Phase 1A — Foundation & skeleton:** in progress (exit gate: `Fake*` impls pass every contract suite; empty pipeline assembles from config) — M1 done, M2–M3 remain
+- **Phase 1 overall:** in progress (M1–M3 done — 1A foundation complete)
+- **Phase 1A — Foundation & skeleton:** **done** (exit gate: `Fake*` impls pass every contract suite; empty pipeline assembles from config) — M1/M2/M3 complete
 - **Phase 1B — Sources & parsing:** not started (exit gate: any source doc parses through any parser; permission errors raise)
 - **Phase 1C — Chunking & embedding:** not started (exit gate: Ollama + OpenAI pass the *same* Embedder contract suite; swap = zero code changes)
 - **Phase 1D — Vector store & incremental indexing:** not started (exit gate: re-ingest unchanged = zero embed calls / zero writes; crash leaves reconcilable state)
@@ -29,7 +29,7 @@ the issues faced *in this phase*.
 |---|---|---|---|---|---|
 | M1 | Project skeleton | 1A | done | `pytest` empty-green, `ruff`/`mypy` clean, Qdrant healthy in compose | All gate items met 2026-07-31; see Implementation log |
 | M2 | Core domain models | 1A | done | unit tests pass; `ruff`/`mypy` clean; edge 4.12 passing | 2026-07-31; see Implementation log |
-| M3 | Interfaces, registry, config, contract suites | 1A | not started | `Fake*` per interface passes contract suite; config rejects unknown `type`; env override works | |
+| M3 | Interfaces, registry, config, contract suites | 1A | done | `Fake*` per interface passes contract suite; config rejects unknown `type`; env override works | 2026-08-16; see Implementation log |
 | M4 | DocumentSource: local folder + upload | 1B | not started | contract + edge-case tests pass | |
 | M5a | Parser: Markdown | 1B | not started | contract + edge-case tests; deterministic | First parser (Decision B) |
 | M5b | Parser: PDF (Docling, A1) | 1B | not started | contract + edge-case tests; deterministic; <150MB peak | Decision A = A1 |
@@ -52,6 +52,41 @@ Legend legend for "Exit gate met?" column will be filled per milestone as work l
 ## Implementation log (Phase 1)
 
 > Newest on top. Format: `### YYYY-MM-DD — <milestone>` then What / Tests added / Verification.
+
+### 2026-08-16 — M3: Interfaces, registry, config, contract suites
+- **What:** Turned the empty `interfaces/ registry/ config/ observability/ pipeline/` markers into a
+  working plugin system — **exit-gate 1A foundation complete.** Per stage (`source, parser, metadata,
+  chunker, embedder, store`): an ABC (`@abstractmethod` + `__init_subclass__` runtime override
+  enforcement via `enforce_overrides`) **and** a `@runtime_checkable Protocol` mirroring its surface
+  (third-party packages satisfy the contract structurally, without importing the ABC).
+  `src/open_rag/registry/registry.py` — `PluginSpec` (frozen, slots) + `PluginRegistry` mapping
+  `(kind, name) → spec`, populated by a `@register` decorator (→ `default_registry`) and
+  `load_plugins` via `importlib.metadata` entry points with per-entry `ImportError` isolation +
+  duplicate last-wins warning; `build(kind, name, raw_cfg)` validates raw config against the spec's
+  `config_model` then constructs; `validate_pipeline(settings)` fail-fasts on an unregistered-but-valid
+  `type` at startup. `src/open_rag/config/models.py` — all per-provider `BaseModel` configs + per-stage
+  discriminated unions (`Annotated[A | B | C, Field(discriminator="type")]`, every union has a `fake`
+  member resolvable now) + `PipelineConfig`; `SemanticChunkerConfig` included as a parseable
+  discriminator (impl deferred); `OpenAIEmbedderConfig.api_key: SecretStr | None` (no leak).
+  `src/open_rag/config/settings.py` — `Settings(BaseSettings)` (env_prefix `OPENRAG_`,
+  env_nested_delimiter `__`, env > YAML > defaults) + `load_settings(path=None)` wrapping Pydantic
+  discriminator errors into a friendly `ValueError` naming the valid `type` literals per stage.
+  `src/open_rag/observability/logfire.py` — `configure_offline()` + `validate_attributes` (low-
+  cardinality label gate); span/metric wrappers **deferred to M11** (see in-phase decisions).
+  `src/open_rag/pipeline/assembly.py` — minimal `assemble_pipeline` + `async run_assembled`
+  (throwaway wiring proof, NOT the M11 orchestrator); backfills `chunk_id` on the frozen `Vector` by
+  reconstruction. `tests/contracts/fakes.py` — all six `Fake*` impls + configs + `register_fakes`;
+  `tests/contracts/test_{source,parser,metadata,chunker,embedder,store}_contract.py` — six shared
+  contract suites + `TestFake*Contract` subclasses (28 contract assertions). `pyproject.toml` —
+  entry-point groups `openrag.sources`/`metadata`/`chunkers` + 5 pytest markers + `--strict-markers`.
+- **Tests added:** 51 new — 6× contract suites (28 assertions across `tests/contracts/`) +
+  `tests/unit/test_interfaces.py` (1) + `test_config.py` (+5) + `test_registry.py` (8) +
+  `test_observability.py` (3) + `test_assemble_pipeline.py` (2) + `test_config.py` marker test (2).
+  Edges 8.1–8.6 (config/registry) + 11.2 (logfire low-cardinality) now `passing`.
+- **Verification:** `pytest` 120 passed · `pytest -m contract` 28 passed (92 deselected) ·
+  `ruff check .` clean · `ruff format --check .` clean (56 files) · `mypy src/open_rag` clean (30 files) ·
+  coverage 97% (483 stmts, 14 missing — registry `@register` decorator + entry-point error branches,
+  exercised when real plugins land in M4+). **M3 exit gate + 1A exit gate: PASSED.**
 
 ### 2026-07-31 — M2: Core domain models
 - **What:** `src/open_rag/core/ids.py` (`OPENRAG_NAMESPACE` fixed UUID, `normalize_text` NFKC +
@@ -125,6 +160,44 @@ Legend legend for "Exit gate met?" column will be filled per milestone as work l
 > Non-obvious choices made *during* Phase 1 implementation (signature tweaks, library version pins,
 > test fixtures). Project-level decisions stay in `PROGRESS.md`; this is for in-phase detail.
 
+### 2026-08-16 — M3: dual ABC + runtime_checkable Protocol per interface
+- Every stage has **both** an ABC (internal: built-ins subclass it; `__init_subclass__` + a shared
+  `enforce_overrides` helper raise `TypeError` at class-definition time if any abstractmethod is not
+  overridden) **and** a `@runtime_checkable Protocol` (public, structural — a third-party
+  `openrag-cohere` package can declare `class CohereEmbedder:` with no base and still satisfy
+  `isinstance(x, EmbedderProtocol)` + the contract suite). The Protocol mirrors the ABC's abstract
+  surface exactly (DRY rule). The registry stores the class ref and calls `spec.cls(cfg)`; **contract
+  conformance is the gate, not the base class** — this is what lets new providers be added by config
+  alone with zero edits to existing code (CLAUDE.md plugin-model rule).
+
+### 2026-08-16 — M3: Logfire span/metric wrappers deferred to M11
+- `logfire` 4.39.0 has **no `logfire.metrics` namespace**; metrics are created via
+  `logfire.metric_counter/gauge/histogram/up_down_counter(name, *, unit, description)`, which return
+  **private OpenTelemetry `_Proxy*` instruments** (`Gauge` is not importable from
+  `opentelemetry.metrics`). Typing those return types cleanly under `mypy --strict` requires the real
+  OTel instrument types or `Any`. Per the minimum-code principle, M3 implements only the tested M3
+  surface (`configure_offline` + `validate_attributes` low-cardinality gate) and **defers the
+  span/metric wrappers to M11** (the orchestration milestone, where per-stage spans are actually
+  emitted). Recorded in `STUDY.md` so the logfire metric API reality isn't re-discovered.
+
+### 2026-08-16 — M3: `Fake*` config models live in the config layer (not `tests/`)
+- The `Fake*Config` Pydantic models are defined in `src/open_rag/config/models.py` alongside the real
+  provider configs (as the `fake` member of every discriminated union), while the `Fake*`
+  **implementations** live in `tests/contracts/fakes.py`. Splitting data-from-behavior this way keeps
+  the union exhaustive and the config layer self-contained; the registry wires the `fake` type to the
+  test `Fake*` class via `register_fakes(registry)`. This mirrors how `ollama`/`qdrant` configs exist
+  before their plugins — config data is forward-compatible, plugins register when their milestone lands.
+
+### 2026-08-16 — M3: env > YAML precedence via a per-call `Settings` subclass
+- `load_settings(config_path)` needs (a) a caller-supplied YAML path in tests and (b) env vars to still
+  override that YAML. `pydantic-settings`' `YamlConfigSettingsSource` defaults `yaml_file=PosixPath('.')`
+  (must always pass an explicit path), and YAML must enter via the yaml *source* — not as init kwargs,
+  or env couldn't override it. Solution: `load_settings` builds a per-call dynamic `_Settings(Settings)`
+  subclass that injects the given path into `settings_customise_sources`, returning the source tuple
+  `(init, env, dotenv, yaml, file_secret)` — order = precedence, so env stays above yaml. Edge 8.3
+  (`OPENRAG_PIPELINE__EMBEDDER__TYPE=ollama` over a fake YAML) passes: leftover fake fields are ignored
+  by `OllamaEmbedderConfig` (extra not forbidden on per-provider models), so it loads with `type=ollama`.
+
 ### 2026-07-31 — M2 domain models: frozen dataclasses + cached `TypeAdapter` (not pydantic BaseModel)
 - Representation = **frozen stdlib dataclasses** (`frozen=True, slots=True`) per impl-plan §4, with a
   cached `pydantic.TypeAdapter` per type for JSON (`to_json`/`from_json`). Chose this over
@@ -169,7 +242,7 @@ Legend legend for "Exit gate met?" column will be filled per milestone as work l
 
 ## Exit-gate checklist (fill as each gate is met)
 
-- [ ] **1A exit gate:** `Fake*` impls pass every interface contract suite; empty pipeline assembles from config and runs with no real providers.
+- [x] **1A exit gate:** `Fake*` impls pass every interface contract suite; empty pipeline assembles from config and runs with no real providers. — **Met 2026-08-16 (M3).** `pytest -m contract` 28 green; `test_assemble_pipeline_fake_end_to_end` + `test_assemble_pipeline_empty_source_runs_clean` prove end-to-end fake wiring; no real provider code exists.
 - [ ] **1B exit gate:** source doc parses through any format parser to a populated `ParsedDocument`; all parsers pass shared `Parser` contract suite; permission errors raise, not truncate.
 - [ ] **1C exit gate:** any chunker → stable-ID chunks; Ollama + OpenAI pass identical `Embedder` contract suite; swapping `embedder.type` = zero pipeline code changes (demonstrated by test).
 - [ ] **1D exit gate:** end-to-end ingest into Qdrant via indexer; second run unchanged = proven no-op (zero embed, zero writes); modified/deleted/moved diffs exact; crash → reconcilable `in_progress`, not corruption.

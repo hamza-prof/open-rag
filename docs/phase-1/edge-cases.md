@@ -125,12 +125,12 @@ Legend: M-id = milestone (see `progress.md`); Interface = the contract the test 
 
 | # | Edge case | Expected behavior | Test | Status |
 |---|---|---|---|---|
-| 8.1 | Unknown `type` string | validation rejects with a helpful error naming valid types | `test_config_unknown_type_rejected` | planned |
-| 8.2 | Missing discriminator (`type`) | validation error pointing at the missing field | `test_config_missing_discriminator` | planned |
-| 8.3 | Env override of nested field | `OPENRAG_PIPELINE__EMBEDDER__TYPE=ollama` applied | `test_config_env_override` | planned |
-| 8.4 | Bad plugin `ImportError` | isolated; can't kill registry discovery | `test_registry_bad_plugin_isolated` | planned |
-| 8.5 | Secret leakage in serialized config | secrets redacted (SecretStr) | `test_config_no_secret_leak` | planned |
-| 8.6 | Registry validation at startup | unknown provider fails fast, not at first use | `test_registry_fail_fast` | planned |
+| 8.1 | Unknown `type` string | validation rejects with a helpful error naming valid types | `test_config_unknown_type_rejected` | passing (M3) |
+| 8.2 | Missing discriminator (`type`) | validation error pointing at the missing field | `test_config_missing_discriminator` | passing (M3) |
+| 8.3 | Env override of nested field | `OPENRAG_PIPELINE__EMBEDDER__TYPE=ollama` applied | `test_config_env_override` | passing (M3) |
+| 8.4 | Bad plugin `ImportError` | isolated; can't kill registry discovery | `test_registry_bad_plugin_isolated` | passing (M3) |
+| 8.5 | Secret leakage in serialized config | secrets redacted (SecretStr) | `test_config_no_secret_leak` | passing (M3) |
+| 8.6 | Registry validation at startup | unknown provider fails fast, not at first use | `test_registry_unknown_raises_with_available` + `test_registry_fail_fast_at_startup` | passing (M3) |
 
 ## 9. Pipeline / orchestration (M11) — integration
 
@@ -155,7 +155,7 @@ Legend: M-id = milestone (see `progress.md`); Interface = the contract the test 
 | # | Edge case | Expected behavior | Test | Status |
 |---|---|---|---|---|
 | 11.1 | Tests run offline (no network sink) | Logfire `send_to_logfire=False` in tests; no network | `test_observability_offline` | planned |
-| 11.2 | Low-cardinality metric labels | `doc_id`/`run_id` are log fields, not labels | `test_metrics_low_cardinality` | planned |
+| 11.2 | Low-cardinality metric labels | `doc_id`/`run_id` are log fields, not labels | `test_logfire_forbidden_label_rejected` | passing (M3) |
 
 ---
 
@@ -166,15 +166,15 @@ Legend: M-id = milestone (see `progress.md`); Interface = the contract the test 
 | 1 DocumentSource | 8 | 8 | 0 | 0 | 0 |
 | 2 Parser | 15 | 15 | 0 | 0 | 0 |
 | 3 Metadata | 4 | 4 | 0 | 0 | 0 |
-| 4 Chunker | 12 | 12 | 0 | 0 | 0 |
+| 4 Chunker | 12 | 11 | 0 | 1 | 0 |
 | 5 Embedder | 10 | 10 | 0 | 0 | 0 |
 | 6 VectorStore | 10 | 10 | 0 | 0 | 0 |
 | 7 Incremental | 13 | 13 | 0 | 0 | 0 |
-| 8 Config/registry | 6 | 6 | 0 | 0 | 0 |
+| 8 Config/registry | 6 | 0 | 0 | 6 | 0 |
 | 9 Pipeline | 4 | 4 | 0 | 0 | 0 |
 | 10 API | 4 | 4 | 0 | 0 | 0 |
-| 11 Observability | 2 | 2 | 0 | 0 | 0 |
-| **Total** | **88** | **88** | **0** | **0** | **0** |
+| 11 Observability | 2 | 1 | 0 | 1 | 0 |
+| **Total** | **88** | **80** | **0** | **8** | **0** |
 
 > Update the counts as tests move from `planned` → `test-written` → `passing`. The total (88) is the
 > Phase 1 edge-case coverage target — every row must reach `passing` before Phase 1's exit gate.

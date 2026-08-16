@@ -1,0 +1,124 @@
+"""Unit tests for OpenRAG config + pytest infrastructure (M3).
+
+Covers the pydantic-settings config layer, discriminated-union validation, and the pytest marker
+infrastructure that the contract suites depend on. Cross-ref edge-cases.md §8.
+"""
+
+from __future__ import annotations
+
+import pytest
+from pydantic import SecretStr
+
+from open_rag.config.models import OpenAIEmbedderConfig
+from open_rag.config.settings import load_settings
+
+# ---------------------------------------------------------------------------
+# pytest marker infrastructure (Step 1)
+# ---------------------------------------------------------------------------
+
+
+def test_contract_marker_registered(pytestconfig) -> None:  # type: ignore[no-untyped-def]
+    """The `contract` marker must be registered in pyproject so `@pytest.mark.contract`
+    works under `--strict-markers` (a typo'd/unknown marker would otherwise error)."""
+    markers = pytestconfig.getini("markers") or []
+    assert any(str(m).startswith("contract:") for m in markers), (
+        f"'contract' marker not registered; got markers={markers!r}"
+    )
+
+
+def test_strict_markers_enabled(pytestconfig) -> None:  # type: ignore[no-untyped-def]
+    """`--strict-markers` must be in addopts so unregistered markers fail collection."""
+    addopts = pytestconfig.getini("addopts") or ""
+    assert "--strict-markers" in str(addopts), f"--strict-markers missing from addopts={addopts!r}"
+
+
+# ---------------------------------------------------------------------------
+# Config happy path (Step 3) — cross-ref edge-cases.md §8 happy path
+# ---------------------------------------------------------------------------
+
+_FAKE_YAML = """
+pipeline:
+  source:   {type: fake, docs: []}
+  parser:   {type: fake}
+  metadata: {type: fake}
+  chunker:  {type: fake}
+  embedder: {type: fake, dim: 4}
+  store:    {type: fake}
+"""
+
+
+def test_config_loads_fake_yaml(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    """A fake-only YAML loads into a `Settings` whose discriminated unions resolve to the
+    `fake` members, with per-provider fields preserved."""
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(_FAKE_YAML, encoding="utf-8")
+    settings = load_settings(cfg)
+    assert settings.pipeline.source.type == "fake"
+    assert settings.pipeline.parser.type == "fake"
+    assert settings.pipeline.metadata.type == "fake"
+    assert settings.pipeline.chunker.type == "fake"
+    assert settings.pipeline.embedder.type == "fake"
+    assert settings.pipeline.embedder.dim == 4
+    assert settings.pipeline.store.type == "fake"
+
+
+# ---------------------------------------------------------------------------
+# Edge 8.1 — unknown `type` value is rejected with a friendly message
+# ---------------------------------------------------------------------------
+
+
+def test_config_unknown_type_rejected(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    cfg = tmp_path / "config.yaml"
+    bad = _FAKE_YAML.replace("embedder: {type: fake, dim: 4}", "embedder: {type: bogus}")
+    cfg.write_text(bad, encoding="utf-8")
+    with pytest.raises(Exception) as excinfo:  # noqa: PT011
+        load_settings(cfg)
+    msg = str(excinfo.value)
+    # the wrapper must name the valid embedder types so a user can self-correct
+    assert "fake" in msg and "ollama" in msg and "openai" in msg
+
+
+# ---------------------------------------------------------------------------
+# Edge 8.2 — missing discriminator field `type`
+# ---------------------------------------------------------------------------
+
+
+def test_config_missing_discriminator(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(
+        _FAKE_YAML.replace("embedder: {type: fake, dim: 4}", "embedder: {dim: 4}"),
+        encoding="utf-8",
+    )
+    with pytest.raises(Exception) as excinfo:  # noqa: PT011
+        load_settings(cfg)
+    assert "type" in str(excinfo.value)
+
+
+# ---------------------------------------------------------------------------
+# Edge 8.3 — env var overrides YAML (env > YAML precedence)
+# ---------------------------------------------------------------------------
+
+
+def test_config_env_override(monkeypatch, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    """An env var (`OPENRAG_PIPELINE__EMBEDDER__TYPE`) must override the YAML discriminator,
+    proving env > YAML precedence for nested union fields."""
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(_FAKE_YAML, encoding="utf-8")
+    monkeypatch.setenv("OPENRAG_PIPELINE__EMBEDDER__TYPE", "ollama")
+    settings = load_settings(cfg)
+    assert settings.pipeline.embedder.type == "ollama"
+
+
+# ---------------------------------------------------------------------------
+# Edge 8.5 — secrets never leak through dumps/repr
+# ---------------------------------------------------------------------------
+
+
+def test_config_no_secret_leak() -> None:
+    """`OpenAIEmbedderConfig.api_key` is a `SecretStr`; no dump/repr exposes the plaintext."""
+    cfg = OpenAIEmbedderConfig(api_key="sk-xxxx")
+    assert isinstance(cfg.api_key, SecretStr)
+    assert "sk-xxxx" not in cfg.model_dump_json()
+    assert "sk-xxxx" not in repr(cfg)
+    dumped = cfg.model_dump()
+    assert "sk-xxxx" not in str(dumped)

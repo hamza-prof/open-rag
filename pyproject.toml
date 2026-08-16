@@ -58,6 +58,18 @@ html = "open_rag.parsers.html:HTMLParser"
 docx = "open_rag.parsers.docx:DocxParser"
 txt = "open_rag.parsers.txt:TxtParser"
 
+[project.entry-points."openrag.sources"]
+local = "open_rag.sources.local:LocalFolderSource"
+upload = "open_rag.sources.upload:UploadSource"
+
+[project.entry-points."openrag.metadata"]
+default = "open_rag.metadata.default:DefaultMetadataExtractor"
+
+[project.entry-points."openrag.chunkers"]
+recursive = "open_rag.chunkers.recursive:RecursiveChunker"
+fixed = "open_rag.chunkers.fixed:FixedChunker"
+section = "open_rag.chunkers.section:SectionChunker"
+
 [project.entry-points."openrag.embedders"]
 ollama = "open_rag.embedders.ollama:OllamaEmbedder"
 openai = "open_rag.embedders.openai:OpenAIEmbedder"
@@ -89,4 +101,11 @@ packages = ["open_rag"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
-addopts = "-ra"
+addopts = "-ra --strict-markers"
+markers = [
+  "unit: fast pure-logic unit tests (no external services)",
+  "integration: pipeline + testcontainers/real services",
+  "contract: per-interface plugin contract suites (every provider must pass)",
+  "slow: long-running tests (skipped in fast CI)",
+  "ollama: tests requiring a running local Ollama server",
+]

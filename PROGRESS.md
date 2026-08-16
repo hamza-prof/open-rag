@@ -5,7 +5,7 @@ Update this file in the same change as the implementation it describes.
 
 ## Status by Phase
 
-- Phase 1 — Production Ingestion Platform: **In progress** (M1 done — skeleton green)
+- Phase 1 — Production Ingestion Platform: **In progress** (M1–M3 done — 1A foundation complete)
 - Phase 2 — Evaluation Framework: Not started
 - Phase 3 — Agentic Ingestion: Not started
 - Phase 4 — Enterprise Features: Not started
@@ -18,6 +18,25 @@ Update this file in the same change as the implementation it describes.
 > - What was implemented
 > - Tests added (names / count)
 > - Verification result (pytest / lint / mypy status)
+
+### 2026-08-16 — M3: Interfaces, registry, config, contract suites
+- **What:** Empty `interfaces/ registry/ config/ observability/ pipeline/` markers → working plugin
+  system (**Phase 1A foundation complete**). Per stage: an ABC (`__init_subclass__` override
+  enforcement) **+** a `@runtime_checkable Protocol` (structural, for third-party packages).
+  `PluginRegistry` (`(kind,name)→spec`, `@register` decorator + `importlib.metadata` entry points with
+  per-entry `ImportError` isolation, `validate_pipeline` fail-fast). `config/models.py` per-provider
+  configs + discriminated unions (each with a `fake` member) + `PipelineConfig`;
+  `config/settings.py` `Settings` (env>YAML>defaults) + `load_settings` with friendly discriminator
+  errors. `observability/logfire.py` `configure_offline` + `validate_attributes` (span/metric wrappers
+  deferred to M11). `pipeline/assembly.py` minimal `assemble_pipeline`+`run_assembled` (wiring proof,
+  not the M11 orchestrator). Six `Fake*` impls + six contract suites (28 assertions). No real provider
+  code — adding one (M4+) is "new module + `@register` + pass the contract suite," zero edits to
+  existing code.
+- **Tests added:** 51 new (6 contract suites = 28 assertions; `test_interfaces` 1; `test_config` +5;
+  `test_registry` 8; `test_observability` 3; `test_assemble_pipeline` 2; marker tests 2). Edges 8.1–8.6
+  + 11.2 now passing.
+- **Verification:** `pytest` 120 passed · `pytest -m contract` 28 passed · `ruff check`/`format --check`
+  clean (56 files) · `mypy src/open_rag` clean (30 files) · coverage 97%. **1A exit gate: PASSED.**
 
 ### 2026-07-31 — M2: Core domain models
 - **What:** `core/ids.py` (deterministic id/hash helpers: `OPENRAG_NAMESPACE`, `normalize_text`,
@@ -48,6 +67,29 @@ Update this file in the same change as the implementation it describes.
 ## Decision Log
 
 > Record non-obvious choices (library picks, interface shapes, config format, defaults).
+
+- 2026-08-16 — **M3: dual ABC + `runtime_checkable Protocol` per interface.** Every stage exposes both:
+  an ABC (built-ins subclass it; `__init_subclass__` raises at class-definition time if any
+  abstractmethod isn't overridden) and a structural Protocol (third-party packages satisfy
+  `isinstance(x, XProtocol)` + the contract suite **without importing the ABC**). The registry stores
+  the class ref and calls `spec.cls(cfg)`; **contract conformance is the gate, not the base class** —
+  this is what makes "new provider by config alone, zero edits to existing code" real.
+- 2026-08-16 — **M3: Logfire span/metric wrappers deferred to M11.** `logfire` 4.39.0 has no
+  `logfire.metrics` namespace; `logfire.metric_counter/gauge/histogram/up_down_counter(...)` return
+  private OTel `_Proxy*` instruments (and `Gauge` isn't importable from `opentelemetry.metrics`), so
+  typing the wrappers cleanly under `mypy --strict` is awkward. M3 ships only the tested surface
+  (`configure_offline` + `validate_attributes` low-cardinality gate); per-stage spans land in M11
+  (where they're actually emitted). See `STUDY.md`.
+- 2026-08-16 — **M3: `Fake*` config models live in the config layer, `Fake*` impls in `tests/`.** The
+  `fake` member of every discriminated union is a real Pydantic model in `config/models.py`
+  (forward-compatible, mirrors how `ollama`/`qdrant` configs pre-exist their plugins); the `Fake*`
+  behavior lives in `tests/contracts/fakes.py` and is wired via `register_fakes(registry)`.
+- 2026-08-16 — **M3: env > YAML precedence via a per-call `Settings` subclass.**
+  `load_settings(config_path)` builds a dynamic `_Settings(Settings)` subclass that injects the
+  caller-supplied path into `settings_customise_sources` (source tuple `(init, env, dotenv, yaml,
+  file_secret)` — order = precedence). YAML must enter via the yaml *source* (never init kwargs) or env
+  couldn't override it. Edge 8.3 passes: `OPENRAG_PIPELINE__EMBEDDER__TYPE=ollama` over a fake YAML
+  loads with `type=ollama` (leftover fake fields ignored — extra not forbidden on per-provider models).
 
 - 2026-07-30 — Default tech stack: Python 3.11+ / FastAPI / pytest / Docker Compose / Pydantic. Default vector DB: Qdrant. (See CLAUDE.md.)
 - 2026-07-30 — **Embedding (testing/local): Ollama API** is the primary provider for testing and local
