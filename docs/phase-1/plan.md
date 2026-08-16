@@ -370,28 +370,35 @@ Update `docs/phase-1/progress.md` (M1 → done) + `PROGRESS.md`.
 
 **Interfaces:**
 - Consumes: none.
-- Produces (used by every later milestone):
-  - `DocumentRef(doc_id: str, path: str, size: int, mtime: float, content_hash: str, ctime: float)`
-  - `ElementMetadata(section: str|None, heading_path: list[str], page: int|None, line_start: int|None, line_end: int|None, source: str, tags: list[str])`
-  - `Element(element_id: str, kind: Literal["text","heading","table","code","list"], text: str, level: int|None, metadata: ElementMetadata, table: TableData|None)`
-  - `TableData(rows: list[list[str]], caption: str|None, spans: list[tuple[int,int,int,int]])`
-  - `ParsedDocument(doc_id: str, source: str, parser_version: str, elements: list[Element], metadata: dict[str,Any], content_hash: str)`
-  - `Chunk(chunk_id: str, doc_id: str, pos_key: str, text: str, content_hash: str, strategy_version: str, section: str|None, chunk_index: int, metadata: dict[str,Any])`
-  - `Vector(chunk_id: str, values: list[float], dim: int, model_version: str)`
-  - `Record(doc_id: str, path: str, content_hash: str, metadata_hash: str, status: Literal["in_progress","committed","failed"], chunk_ids: list[str], vector_ids: list[str], updated_at: str)`
-  - `ScoredDoc(chunk_id: str, score: float, payload: dict[str,Any])`
-  - `ids.py`: `content_hash(text: str) -> str` (sha256 hex), `chunk_id(strategy_version, doc_id, content_hash) -> str` (`{sv}::{doc_id}::{hash[:16]}`), `pos_key(doc_id, section, chunk_index) -> str`, `doc_id_from_path(path) -> str` (deterministic UUIDv5).
+- Produces (used by every later milestone). Field sets reconcile this spec with
+  `docs/implementation-plan.md` §4/§10.2/§12 (architecture-of-record); see M2 decision log in
+  `docs/phase-1/progress.md`. Representation = **frozen stdlib dataclasses**; JSON codec via a cached
+  `pydantic.TypeAdapter` (`to_json(obj, T)` / `from_json(T, str)` in `types.py`).
+  - `DocumentRef(doc_id, path, size, mtime, ctime, content_hash, mime: str|None = None)`
+  - `ElementMetadata(source: str, *, section: str|None, heading_path: list[str], heading_level: int|None, page_number: int|None, line_start: int|None, line_end: int|None, parent_id: str|None, reading_order_index: int|None, content_layer: str|None, languages: list[str], base_dir: str|None, ocr_confidence: float|None, coordinates: tuple[4 floats]|None, tags: list[str], extra: dict[str,Any])`
+  - `Element(element_id, kind: Literal["text","heading","table","code","list"], text, metadata: ElementMetadata, level: int|None = None, table: TableData|None = None)`
+  - `TableData(rows: list[list[str]], caption: str|None, spans: list[tuple[int,int,int,int]], html: str|None)`
+  - `ParsedDocument(doc_id, source, parser_version, content_hash, *, elements: list[Element] = [], pages: dict[int,Any]|None = None, toc: list[dict]|None = None, is_complete: bool = False, metadata: dict[str,Any] = {})`
+  - `Chunk(chunk_id, doc_id, pos_key, text, content_hash, strategy, strategy_version, chunk_index, *, section: str|None = None, start_char/end_char/token_count/page/source/content_type: str|None = None, heading_path: list[str] = [], parser_version: str = "", chunker_version: str = "", metadata: dict[str,Any] = {})`
+  - `Vector(chunk_id, values: list[float], embed_dims: int, embed_model: str)`
+  - `Record(id, vector: list[float], metadata: dict[str,Any] = {})` — §4 vector-store canonical (M9 expands; point id `uuid5("{doc_id}#{section}:{chunk_index}")` computed in M9).
+  - `DocumentRecord(doc_id, path, content_hash, metadata_hash, status: Literal["in_progress","committed","failed"], updated_at: str, *, chunk_ids: list[str] = [], vector_ids: list[str] = [])` — StateStore manifest row (plan.md M2 `Record` renamed to avoid §4 collision; M10 expands).
+  - `ScoredDoc(chunk_id, score: float, *, payload: dict[str,Any] = {}, distance: float|None = None)`
+  - `ids.py`: `OPENRAG_NAMESPACE` (fixed UUID literal), `normalize_text(text) -> str` (NFKC + whitespace collapse), `content_hash(text) -> str` (sha256 hex of normalized text — the *chunk-text* hash, distinct from the raw-bytes document hash), `chunk_id(strategy_version, doc_id, section: str|None, content_hash) -> str` (`f"{sv}::{doc_id}::{sha256(f'{section or ''}|{content_hash}')[:16]}"` — doc-namespaced + section-baked per §10.2; `chunk_index` excluded), `pos_key(doc_id, section: str|None, chunk_index) -> str` (`f"{doc_id}::{section or ''}::{chunk_index}"`), `doc_id_from_content(content_hash) -> str` (content-addressed UUIDv5, **path-decoupled** per §10.1; path→doc_id mapping lives in StateStore M10).
 
 **Tests** (cross-ref `edge-cases.md`):
-- `test_types_roundtrip_json` — every model serializes to JSON and back unchanged.
-- `test_types_empty_*` — empty `ParsedDocument` (zero elements), empty `TableData`, `[]` chunks.
-- `test_types_unicode_emoji` — CJK + emoji preserved in `Element.text` / `Chunk.text`.
+- `test_types_roundtrip_json` — every model serializes to JSON and back unchanged (via `to_json`/`from_json`).
+- `test_types_empty_*` — empty `ParsedDocument` (`is_complete=False`), empty `TableData`, `[]` chunks.
+- `test_types_unicode_emoji` — CJK + emoji preserved in `Element.text`.
 - `test_types_datetime_serialization` — `updated_at` ISO-8601 round-trip.
 - `test_ids_deterministic` — same inputs → same `chunk_id`/`pos_key`/`doc_id`/`content_hash`.
 - `test_chunk_id_namespaced_by_doc` — same content under two `doc_id`s → different `chunk_id` (edge 4.12).
+- `test_chunk_id_includes_section` / `test_chunk_id_ignores_chunk_index` — §10.2 reconciliation.
 - `test_content_hash_stable` — normalized text hashing is order/whitespace-stable per defined rule.
+- `test_tabledata_spans_roundtrip_tuple` — `tuple[int,int,int,int]` survives JSON (regression guard).
+- `test_all_models_frozen` — `setattr` raises `FrozenInstanceError` on every model.
 
-**Verify:** unit tests pass; `mypy` clean. Update progress + edge-case rows to `passing`.
+**Verify:** unit tests pass; `ruff`/`mypy` clean. Update progress + edge-case row 4.12 to `passing`.
 
 ---
 

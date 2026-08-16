@@ -71,7 +71,7 @@ Legend: M-id = milestone (see `progress.md`); Interface = the contract the test 
 | 4.9 | Code blocks | kept intact (not split mid-block) where possible | `test_chunker_code_block_intact` | planned |
 | 4.10 | Tables | chunked as a unit or with explicit handling | `test_chunker_table_unit` | planned |
 | 4.11 | Stable chunk IDs across re-runs | same input+strategy_version → identical IDs + order | `test_chunker_stable_ids` | planned |
-| 4.12 | Chunk_id collision across docs | namespaced by doc_id → no collision | `test_chunker_id_no_collision_across_docs` | planned |
+| 4.12 | Chunk_id collision across docs | namespaced by doc_id → no collision | `test_chunk_id_namespaced_by_doc` | passing (M2) |
 
 ## 5. Embedder (M8) — `Embedder` contract
 

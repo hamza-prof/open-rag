@@ -19,6 +19,15 @@ Update this file in the same change as the implementation it describes.
 > - Tests added (names / count)
 > - Verification result (pytest / lint / mypy status)
 
+### 2026-07-31 — M2: Core domain models
+- **What:** `core/ids.py` (deterministic id/hash helpers: `OPENRAG_NAMESPACE`, `normalize_text`,
+  `content_hash`, `chunk_id`, `pos_key`, `doc_id_from_content`) + `core/types.py` (10 frozen stdlib
+  dataclasses — DocumentRef, ElementMetadata, Element, TableData, ParsedDocument, Chunk, Vector,
+  Record, DocumentRecord, ScoredDoc — + cached `pydantic.TypeAdapter` JSON codec). `core/__init__.py`
+  re-exports. Reconciled `plan.md` M2 to impl-plan §4/§10.2/§12 (architecture-of-record).
+- **Tests added:** `tests/unit/core/test_ids.py` (23) + `test_types.py` (46) = 69 total incl. smoke.
+- **Verification:** `pytest` 69 passed; `ruff check` + `ruff format --check` clean; `mypy` clean (18 files).
+
 ### 2026-07-31 — M1: Project skeleton
 - **What:** importable `open_rag` package (15 subpackages) + `__version__`; `pyproject.toml` with split
   deps (`dependencies`, `[parsers]` extra, `[dev]` extra) + entry-point groups + ruff/mypy/pytest config;
@@ -96,3 +105,14 @@ Update this file in the same change as the implementation it describes.
 - 2026-07-31 — **ruff `extend-exclude = ["docs"]`** so the formatter doesn't rewrite the hand-maintained
   Python code-fence sketches inside plan/markdown docs. `ruff check`/`format` apply to `src/` + `tests/`
   only; CI runs `ruff format --check .` clean.
+- 2026-07-31 — **M2 domain models = frozen stdlib dataclasses + cached `pydantic.TypeAdapter`**
+  (not `BaseModel`). The chunker/embedder hot path builds thousands of `Chunk`/`Vector`; `BaseModel`
+  validates on every `__init__` (cost), frozen dataclasses are zero-cost. `TypeAdapter` handles JSON
+  (de)serialization at cold boundaries (M10 manifest, M12 API). `mypy` strict enforces `Literal`
+  (stdlib dataclasses don't validate `Literal` at runtime — documented).
+- 2026-07-31 — **M2: `doc_id` is content-addressed & path-decoupled** (`doc_id_from_content`,
+  not `doc_id_from_path`). A path-based UUIDv5 would make a moved file look like delete+add and break
+  edge 7.5 ("moved → zero embedding"). The path→doc_id mapping lives in the StateStore (M10).
+  `chunk_id` includes `section` (per §10.2): `f"{sv}::{doc_id}::{sha256(f'{section or ''}|{ch}')[:16]}"`,
+  `chunk_index` excluded. `Record` (§4 vector-store) vs `DocumentRecord` (StateStore manifest) split.
+  `OPENRAG_NAMESPACE = uuid.UUID("c50a6693-cfc4-4521-8f92-88796bb1e615")` (hardcoded, never changes).

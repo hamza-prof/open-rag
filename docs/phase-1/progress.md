@@ -28,7 +28,7 @@ the issues faced *in this phase*.
 | ID | Milestone | Phase | Status | Exit gate / verify | Notes |
 |---|---|---|---|---|---|
 | M1 | Project skeleton | 1A | done | `pytest` empty-green, `ruff`/`mypy` clean, Qdrant healthy in compose | All gate items met 2026-07-31; see Implementation log |
-| M2 | Core domain models | 1A | not started | unit tests pass; `mypy` clean | |
+| M2 | Core domain models | 1A | done | unit tests pass; `ruff`/`mypy` clean; edge 4.12 passing | 2026-07-31; see Implementation log |
 | M3 | Interfaces, registry, config, contract suites | 1A | not started | `Fake*` per interface passes contract suite; config rejects unknown `type`; env override works | |
 | M4 | DocumentSource: local folder + upload | 1B | not started | contract + edge-case tests pass | |
 | M5a | Parser: Markdown | 1B | not started | contract + edge-case tests; deterministic | First parser (Decision B) |
@@ -52,6 +52,23 @@ Legend legend for "Exit gate met?" column will be filled per milestone as work l
 ## Implementation log (Phase 1)
 
 > Newest on top. Format: `### YYYY-MM-DD — <milestone>` then What / Tests added / Verification.
+
+### 2026-07-31 — M2: Core domain models
+- **What:** `src/open_rag/core/ids.py` (`OPENRAG_NAMESPACE` fixed UUID, `normalize_text` NFKC +
+  whitespace collapse, `content_hash` sha256-of-normalized, `chunk_id` doc-namespaced + section-baked,
+  `pos_key`, `doc_id_from_content` content-addressed UUIDv5) and `src/open_rag/core/types.py` (10
+  frozen stdlib dataclasses + cached `pydantic.TypeAdapter` JSON codec `to_json`/`from_json`).
+  `core/__init__.py` re-exports. **Reconciled `plan.md` M2 → impl-plan §4/§10.2/§12** (architecture-
+  of-record wins): field sets are the union of both (user-confirmed); `doc_id_from_path` →
+  `doc_id_from_content` (path-decoupled, else edge 7.5 breaks); `Vector` fields renamed
+  `embed_model`/`embed_dims`; `Record` split into §4 `Record` (vector-store) + `DocumentRecord`
+  (manifest); `Chunk` gained §12 provenance + §4 fields; `TableData.html` added; `ParsedDocument.
+  is_complete=False` default is load-bearing.
+- **Tests added:** `tests/unit/core/test_ids.py` (23) + `tests/unit/core/test_types.py` (46) = 69 new
+  (incl. edge 4.12 `test_chunk_id_namespaced_by_doc`, `test_chunk_id_includes_section`,
+  `test_chunk_id_ignores_chunk_index`, `test_tabledata_spans_roundtrip_tuple`, `test_all_models_frozen`).
+- **Verification:** `pytest tests/unit/core/ -v` 68 pass (+1 smoke = 69 total); `ruff check` clean;
+  `ruff format --check` clean; `mypy src/open_rag` clean (18 files). **M2 exit gate: PASSED.**
 
 ### 2026-07-31 — M1: Project skeleton
 - **What:** `open_rag` package (15 subpackages) + `__version__ = "0.1.0"`; `pyproject.toml` (split deps:
@@ -108,7 +125,29 @@ Legend legend for "Exit gate met?" column will be filled per milestone as work l
 > Non-obvious choices made *during* Phase 1 implementation (signature tweaks, library version pins,
 > test fixtures). Project-level decisions stay in `PROGRESS.md`; this is for in-phase detail.
 
-(none yet)
+### 2026-07-31 — M2 domain models: frozen dataclasses + cached `TypeAdapter` (not pydantic BaseModel)
+- Representation = **frozen stdlib dataclasses** (`frozen=True, slots=True`) per impl-plan §4, with a
+  cached `pydantic.TypeAdapter` per type for JSON (`to_json`/`from_json`). Chose this over
+  `pydantic.BaseModel(frozen=True)` because the chunker/embedder hot path builds thousands of
+  `Chunk`/`Vector` — `BaseModel.__init__` validates on every construction (cost); dataclasses are
+  zero-cost. `TypeAdapter` pays schema-build once and handles nested dataclasses, tuple[int,4],
+  `dict[int,Any]` keys, `Optional`, `Literal` at JSON boundaries (cold paths: M10 manifest, M12 API).
+  `mypy` strict is the `Literal` enforcement layer (stdlib dataclasses don't validate `Literal` at
+  runtime — documented in `types.py`).
+
+### 2026-07-31 — M2 reconciliation: `plan.md` M2 → impl-plan §4/§10.2/§12 (architecture-of-record wins)
+- Field sets = **union** of both specs (user-confirmed). Three architecture-of-record corrections:
+  (1) `doc_id_from_path` → **`doc_id_from_content(content_hash)`** — path-decoupled, else a moved file
+  looks like delete+add and edge 7.5 breaks; path→doc_id mapping lives in StateStore (M10).
+  (2) `Vector` fields renamed `model_version→embed_model`, `dim→embed_dims` per §12.
+  (3) `Record` name collision → §4 `Record` (vector-store: `id, vector, metadata`) keeps the name;
+  plan.md M2 manifest row renamed **`DocumentRecord`**. Both defined in M2.
+- `chunk_id` includes `section` per §10.2, in the readable `{sv}::{doc_id}::{short}` shape:
+  `short = sha256(f"{section or ''}|{content_hash}")[:16]`. `chunk_index` excluded (reordering stable).
+  `section or ""` encoding (never the literal `"None"`). `OPENRAG_NAMESPACE` = hardcoded UUID literal
+  `c50a6693-cfc4-4521-8f92-88796bb1e615` (not `uuid.NAMESPACE_OID`). `Chunk` carries §12 provenance
+  (`parser_version`, `chunker_version`); `ParsedDocument.is_complete` defaults `False` (§4: empty
+  parse is explicit, never silent `[]`). `docs/phase-1/plan.md` M2 updated to match.
 
 ### 2026-07-31 — `[parsers]` extra split
 - Heavy parser libs (docling → torch, ~GBs) moved out of core `dependencies` into a `[parsers]` optional
