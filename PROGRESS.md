@@ -5,7 +5,7 @@ Update this file in the same change as the implementation it describes.
 
 ## Status by Phase
 
-- Phase 1 — Production Ingestion Platform: **In progress** (M1–M3 done — 1A foundation complete)
+- Phase 1 — Production Ingestion Platform: **In progress** (M1–M4 done — 1A foundation complete; 1B sources underway)
 - Phase 2 — Evaluation Framework: Not started
 - Phase 3 — Agentic Ingestion: Not started
 - Phase 4 — Enterprise Features: Not started
@@ -18,6 +18,21 @@ Update this file in the same change as the implementation it describes.
 > - What was implemented
 > - Tests added (names / count)
 > - Verification result (pytest / lint / mypy status)
+
+### 2026-08-18 — M4: DocumentSource — local folder + upload
+- **What:** Two real `DocumentSource` plugins — **first milestone of 1B.** `sources/_errors.py`
+  (`SourceError`, typed enumeration/read-failure surface for the §9.1/§10.6 safety invariant,
+  re-exported from `open_rag.sources`); `sources/_fs.py` (shared internal walker — lazy `os.scandir`
+  recursion, extension allowlist, symlink-cycle detection, streaming SHA-256, content-addressed
+  `DocumentRef` via `doc_id_from_content`; not a plugin so neither source imports the other);
+  `sources/local.py` `LocalFolderSource` + `sources/upload.py` `UploadSource`, both self-registered
+  via `@register` against `default_registry` and matching the `openrag.sources` entry points. Both
+  pass the shared `SourceContract`; enumeration errors raise `SourceError` (never truncate).
+- **Tests added:** 48 new — `test_fs.py` (18), `test_local.py` (11, edges 1.1–1.8), `test_builtin_sources.py`
+  (6, registry wiring), `test_local_source_contract.py` (4), `test_upload_source_contract.py` (4),
+  `test_upload_source.py` (5 integration). Edges 1.1–1.8 now `passing`.
+- **Verification:** `pytest` 168 passed · `pytest -m contract` 36 passed · `ruff check`/`format --check`
+  clean (69 files) · `mypy src/open_rag` clean (34 files) · coverage 97%. **M4 exit gate: PASSED.**
 
 ### 2026-08-16 — M3: Interfaces, registry, config, contract suites
 - **What:** Empty `interfaces/ registry/ config/ observability/ pipeline/` markers → working plugin
@@ -68,6 +83,19 @@ Update this file in the same change as the implementation it describes.
 
 > Record non-obvious choices (library picks, interface shapes, config format, defaults).
 
+- 2026-08-18 — **M4: typed `SourceError` for source enumeration/read failures.** The §9.1/§10.6
+  safety invariant ("permission error raises, never silently truncates — indexer aborts, deletes
+  nothing") gets a typed surface: `SourceError(Exception)` in `sources/_errors.py`, re-exported
+  from `open_rag.sources`, raised chained from any `OSError`/`PermissionError` during
+  `list_documents`/`read()`. Chosen over raw `OSError` propagation so cloud connectors (Phase 4,
+  non-`OSError` auth/503 errors) share one catchable type. Edge 1.5 asserts `SourceError` for a real
+  filesystem permission error; the contract suite asserts generic propagation.
+- 2026-08-18 — **M4: shared `_fs` walker (private non-plugin) — no plugin imports another plugin.**
+  `LocalFolderSource` and `UploadSource` share the directory walk + hashing + `DocumentRef` build via
+  `sources/_fs.py` (no `@register`, no entry point) so `upload.py` doesn't import `local.py`
+  (architecture-diagram §6). `UploadSource` reuses the walker with `extensions=None`,
+  `follow_symlinks=False`; assumes the M12 upload API writes atomically (temp + rename), so no
+  partial-file logic in M4.
 - 2026-08-16 — **M3: dual ABC + `runtime_checkable Protocol` per interface.** Every stage exposes both:
   an ABC (built-ins subclass it; `__init_subclass__` raises at class-definition time if any
   abstractmethod isn't overridden) and a structural Protocol (third-party packages satisfy

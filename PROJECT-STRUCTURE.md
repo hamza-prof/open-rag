@@ -33,7 +33,11 @@ open-rag/
 │     ├─ interfaces/             # abstract base classes (Parser, Chunker, Embedder,
 │     │                          #   VectorStore, MetadataExtractor, DocumentSource)
 │     ├─ pipeline/               # orchestrator that assembles stages from config
-│     ├─ sources/                # DocumentSource plugins: local, upload
+│     ├─ sources/                # DocumentSource plugins + shared _fs walker + SourceError
+│     │  ├─ _errors.py           # SourceError — typed enumeration/read-failure surface
+│     │  ├─ _fs.py               # shared internal walker (lazy scan, SHA-256, DocumentRef build)
+│     │  ├─ local.py             # LocalFolderSource — local directory tree
+│     │  └─ upload.py            # UploadSource — uploads directory (M12 API writes here)
 │     ├─ parsers/                # Parser plugins: pdf, docx, markdown, html, txt
 │     ├─ metadata/               # MetadataExtractor plugins
 │     ├─ chunkers/                # Chunker plugins: fixed, recursive, semantic, section
@@ -44,9 +48,13 @@ open-rag/
 │     ├─ dashboard/               # web UI
 │     └─ observability/          # structured logging, metrics
 └─ tests/
+   ├─ conftest.py                # root session fixture (offline logfire for all tests)
    ├─ unit/                      # per-module unit tests
+   │  └─ sources/                # source edge-case + helper + registry-wiring tests (M4)
    ├─ integration/               # pipeline + external-service integration tests
+   │  └─ test_upload_source.py   # UploadSource over a live filesystem upload dir (M4)
    └─ contracts/                 # per-interface contract test suites every plugin must pass
+      └─ test_{local,upload}_source_contract.py  # real-source SourceContract subclasses (M4)
 ```
 
 ## Notes

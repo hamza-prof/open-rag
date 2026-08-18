@@ -454,7 +454,7 @@ suite; permission errors raise rather than truncate.
 
 **Files:** `src/open_rag/sources/local.py`, `src/open_rag/sources/upload.py`, `tests/unit/sources/test_local.py`, `tests/integration/test_upload_source.py`
 
-**Interfaces:** Consumes `DocumentSource` (M3), `ids.doc_id_from_path`. Produces `LocalFolderSource`, `UploadSource`.
+**Interfaces:** Consumes `DocumentSource` (M3), `ids.doc_id_from_content`. Produces `LocalFolderSource`, `UploadSource`.
 
 **Tests** (edge-cases §1): 1.1 empty dir, 1.2 nested, 1.3 unsupported types, 1.4 symlink cycle, 1.5 permission error raises, 1.6 large dir streaming, 1.7 empty file, 1.8 same content two paths.
 

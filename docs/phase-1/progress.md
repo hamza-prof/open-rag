@@ -14,9 +14,9 @@ the issues faced *in this phase*.
 
 ## Phase-level status
 
-- **Phase 1 overall:** in progress (M1–M3 done — 1A foundation complete)
+- **Phase 1 overall:** in progress (M1–M4 done — 1A foundation complete; 1B sources underway)
 - **Phase 1A — Foundation & skeleton:** **done** (exit gate: `Fake*` impls pass every contract suite; empty pipeline assembles from config) — M1/M2/M3 complete
-- **Phase 1B — Sources & parsing:** not started (exit gate: any source doc parses through any parser; permission errors raise)
+- **Phase 1B — Sources & parsing:** in progress (M4 DocumentSource done; M5a/b/c parsers + M6 metadata remaining) — exit gate: any source doc parses through any parser; permission errors raise
 - **Phase 1C — Chunking & embedding:** not started (exit gate: Ollama + OpenAI pass the *same* Embedder contract suite; swap = zero code changes)
 - **Phase 1D — Vector store & incremental indexing:** not started (exit gate: re-ingest unchanged = zero embed calls / zero writes; crash leaves reconcilable state)
 - **Phase 1E — Orchestration, delivery & operability:** not started (exit gate: `docker compose up` → upload → ingest → re-trigger = no-op, observable in Logfire)
@@ -30,7 +30,7 @@ the issues faced *in this phase*.
 | M1 | Project skeleton | 1A | done | `pytest` empty-green, `ruff`/`mypy` clean, Qdrant healthy in compose | All gate items met 2026-07-31; see Implementation log |
 | M2 | Core domain models | 1A | done | unit tests pass; `ruff`/`mypy` clean; edge 4.12 passing | 2026-07-31; see Implementation log |
 | M3 | Interfaces, registry, config, contract suites | 1A | done | `Fake*` per interface passes contract suite; config rejects unknown `type`; env override works | 2026-08-16; see Implementation log |
-| M4 | DocumentSource: local folder + upload | 1B | not started | contract + edge-case tests pass | |
+| M4 | DocumentSource: local folder + upload | 1B | done | contract + edge-case tests pass | 2026-08-18; see Implementation log |
 | M5a | Parser: Markdown | 1B | not started | contract + edge-case tests; deterministic | First parser (Decision B) |
 | M5b | Parser: PDF (Docling, A1) | 1B | not started | contract + edge-case tests; deterministic; <150MB peak | Decision A = A1 |
 | M5c | Parsers: HTML, DOCX, TXT | 1B | not started | each passes Parser contract suite + format edge cases | |
@@ -52,6 +52,37 @@ Legend legend for "Exit gate met?" column will be filled per milestone as work l
 ## Implementation log (Phase 1)
 
 > Newest on top. Format: `### YYYY-MM-DD — <milestone>` then What / Tests added / Verification.
+
+### 2026-08-18 — M4: DocumentSource — local folder + upload
+- **What:** Turned the M3 `DocumentSource` surface into two working plugins — **first milestone of
+  1B.** `src/open_rag/sources/_errors.py` — `SourceError(Exception)`, the typed enumeration/read-
+  failure surface the indexer (M10/M11) catches to decide "abort, delete nothing" (§9.1/§10.6),
+  re-exported from `open_rag.sources`. `src/open_rag/sources/_fs.py` — shared internal filesystem
+  helpers (not a plugin, so `upload.py` doesn't import `local.py` — layering §6): `_iter_files`
+  (lazy `os.scandir` recursive walk, case-insensitive extension allowlist, optional symlink
+  following with realpath cycle detection, `OSError`→`SourceError` raise-not-truncate),
+  `_sha256_file` (streaming 1 MiB-chunk SHA-256 of raw bytes → bounded memory; 0-byte → empty-input
+  hash), `_make_ref` (content-addressed `DocumentRef` via `ids.doc_id_from_content` + stat + mime),
+  `_read_bytes` (`read()` with `SourceError` wrapping). `src/open_rag/sources/local.py` —
+  `LocalFolderSource(DocumentSource)` self-registered `@register("source","local",...)`;
+  `src/open_rag/sources/upload.py` — `UploadSource` self-registered `@register("source","upload",...)`
+  (recursive walk of `upload_dir`, no extension filter, no symlink following — files streamed to
+  disk by the future M12 API). `tests/conftest.py` — root offline-logfire session fixture (extends
+  coverage to `tests/unit` + `tests/integration` without touching M3's contracts conftest). Stale
+  `plan.md` M4 line fixed: `ids.doc_id_from_path` → `ids.doc_id_from_content` (architecture-of-record).
+- **Tests added:** 48 new — `tests/unit/sources/test_fs.py` (18: helper building blocks incl. hash
+  streaming, extension/case filter, symlink cycle, no-follow, permission-raise, hash-on-dir error),
+  `tests/unit/sources/test_local.py` (11: edges 1.1–1.8 + read/connector_type), `tests/unit/sources/
+  test_builtin_sources.py` (6: `@register` wiring + `__config_model__` + `registry.build` + SourceError
+  re-export), `tests/contracts/test_local_source_contract.py` (4: `TestLocalSourceContract`), and
+  `tests/integration/test_upload_source.py` (5) + `tests/contracts/test_upload_source_contract.py` (4:
+  `TestUploadSourceContract`). Edges 1.1–1.8 now `passing`; both real sources pass the shared
+  `SourceContract` (incl. `test_enumeration_failure_propagates`).
+- **Verification:** `pytest` 168 passed · `pytest -m contract` 36 passed · `ruff check .` clean ·
+  `ruff format --check .` clean (69 files) · `mypy src/open_rag` clean (34 files) · coverage 97%
+  (603 stmts; `_fs.py` 91% — remaining lines are race-condition defensive `OSError`→`SourceError`
+  guards that can't be triggered reliably without mocks). **M4 exit gate: PASSED.** 1B exit gate
+  still open (needs M5a/b/c parsers + M6 metadata).
 
 ### 2026-08-16 — M3: Interfaces, registry, config, contract suites
 - **What:** Turned the empty `interfaces/ registry/ config/ observability/ pipeline/` markers into a
@@ -159,6 +190,26 @@ Legend legend for "Exit gate met?" column will be filled per milestone as work l
 
 > Non-obvious choices made *during* Phase 1 implementation (signature tweaks, library version pins,
 > test fixtures). Project-level decisions stay in `PROGRESS.md`; this is for in-phase detail.
+
+### 2026-08-18 — M4: typed `SourceError` for enumeration/read failures
+- The §9.1/§10.6 safety invariant ("permission error must raise, never silently truncate — the
+  indexer aborts and deletes nothing") needs a typed surface the indexer can catch. M4 introduces
+  `SourceError(Exception)` in `src/open_rag/sources/_errors.py` (re-exported from `open_rag.sources`),
+  raised chained (`raise SourceError(...) from e`) for any `OSError`/`PermissionError` during
+  `list_documents` or `read()`. Chosen over propagating raw `OSError` because cloud connectors
+  (Phase 4) will raise non-`OSError` auth/503 errors — a single typed surface lets the indexer catch
+  "enumeration failed" independent of provider exception taxonomy. The contract suite only asserts
+  *some* exception propagates (`test_enumeration_failure_propagates`); M4's edge 1.5 asserts
+  `SourceError` specifically for a real filesystem permission error.
+
+### 2026-08-18 — M4: shared `_fs` walker (not a plugin) so neither source imports the other
+- `LocalFolderSource` and `UploadSource` share the same lazy directory walk + hashing + `DocumentRef`
+  construction. Putting the shared helper in `local.py` would force `upload.py` to import it —
+  violating architecture-diagram §6 ("no plugin imports another plugin"). The helpers live in
+  `src/open_rag/sources/_fs.py` as a private non-plugin module (no `@register`, no entry point);
+  both sources are thin wrappers. `UploadSource` = the same walker with `extensions=None` and
+  `follow_symlinks=False`. Assumes the M12 upload API writes atomically (temp file + rename), so any
+  file visible to `UploadSource` is already finalized — no partial-file skipping logic in M4.
 
 ### 2026-08-16 — M3: dual ABC + runtime_checkable Protocol per interface
 - Every stage has **both** an ABC (internal: built-ins subclass it; `__init_subclass__` + a shared

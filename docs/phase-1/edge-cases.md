@@ -18,14 +18,14 @@ Legend: M-id = milestone (see `progress.md`); Interface = the contract the test 
 
 | # | Edge case | Expected behavior | Test | Status |
 |---|---|---|---|---|
-| 1.1 | Empty directory | `list_documents()` returns `[]` (no error) | `test_local_source_empty_dir` | planned |
-| 1.2 | Nested subdirectories | walks recursively, returns all supported files | `test_local_source_nested` | planned |
-| 1.3 | Unsupported file types | skipped (or raised per config), never crashes | `test_local_source_unsupported_types` | planned |
-| 1.4 | Symlinks | followed or skipped per policy; no infinite loop (cycle detection) | `test_local_source_symlink_cycle` | planned |
-| 1.5 | Permission error on a file/dir | **raises**, does not silently truncate the set | `test_local_source_permission_error_raises` | planned |
-| 1.6 | Huge directory | streams/lazy-iterates; bounded memory | `test_local_source_large_dir_streaming` | planned |
-| 1.7 | Empty file (0 bytes) | listed but flagged; parser decides | `test_local_source_empty_file` | planned |
-| 1.8 | Duplicate content at two paths | both listed; de-dup is the indexer's job (refcounting) | `test_local_source_same_content_two_paths` | planned |
+| 1.1 | Empty directory | `list_documents()` returns `[]` (no error) | `test_local_source_empty_dir` | passing (M4) |
+| 1.2 | Nested subdirectories | walks recursively, returns all supported files | `test_local_source_nested` | passing (M4) |
+| 1.3 | Unsupported file types | skipped (or raised per config), never crashes | `test_local_source_unsupported_types_skipped` | passing (M4) |
+| 1.4 | Symlinks | followed or skipped per policy; no infinite loop (cycle detection) | `test_local_source_symlink_cycle_no_infinite_loop` | passing (M4) |
+| 1.5 | Permission error on a file/dir | **raises**, does not silently truncate the set | `test_local_source_permission_error_raises` | passing (M4) |
+| 1.6 | Huge directory | streams/lazy-iterates; bounded memory | `test_local_source_large_dir_streaming` | passing (M4) |
+| 1.7 | Empty file (0 bytes) | listed but flagged; parser decides | `test_local_source_empty_file_listed` | passing (M4) |
+| 1.8 | Duplicate content at two paths | both listed; de-dup is the indexer's job (refcounting) | `test_local_source_same_content_two_paths` | passing (M4) |
 
 ## 2. Parser (M5a/b/c) — `Parser` contract
 
@@ -163,7 +163,7 @@ Legend: M-id = milestone (see `progress.md`); Interface = the contract the test 
 
 | Section | Edge cases | Status planned | test-written | passing | gap |
 |---|---|---|---|---|---|
-| 1 DocumentSource | 8 | 8 | 0 | 0 | 0 |
+| 1 DocumentSource | 8 | 0 | 0 | 8 | 0 |
 | 2 Parser | 15 | 15 | 0 | 0 | 0 |
 | 3 Metadata | 4 | 4 | 0 | 0 | 0 |
 | 4 Chunker | 12 | 11 | 0 | 1 | 0 |
@@ -174,7 +174,7 @@ Legend: M-id = milestone (see `progress.md`); Interface = the contract the test 
 | 9 Pipeline | 4 | 4 | 0 | 0 | 0 |
 | 10 API | 4 | 4 | 0 | 0 | 0 |
 | 11 Observability | 2 | 1 | 0 | 1 | 0 |
-| **Total** | **88** | **80** | **0** | **8** | **0** |
+| **Total** | **88** | **72** | **0** | **16** | **0** |
 
 > Update the counts as tests move from `planned` → `test-written` → `passing`. The total (88) is the
 > Phase 1 edge-case coverage target — every row must reach `passing` before Phase 1's exit gate.
