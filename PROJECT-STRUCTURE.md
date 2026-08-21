@@ -39,6 +39,7 @@ open-rag/
 │     │  ├─ local.py             # LocalFolderSource — local directory tree
 │     │  └─ upload.py            # UploadSource — uploads directory (M12 API writes here)
 │     ├─ parsers/                # Parser plugins: pdf, docx, markdown, html, txt
+│     │  └─ markdown.py          # MarkdownParser — markdown-it-py → ParsedDocument (M5a, Decision B)
 │     ├─ metadata/               # MetadataExtractor plugins
 │     ├─ chunkers/                # Chunker plugins: fixed, recursive, semantic, section
 │     ├─ embedders/               # Embedder plugins: openai, ollama, ...
@@ -50,7 +51,8 @@ open-rag/
 └─ tests/
    ├─ conftest.py                # root session fixture (offline logfire for all tests)
    ├─ unit/                      # per-module unit tests
-   │  └─ sources/                # source edge-case + helper + registry-wiring tests (M4)
+   │  ├─ sources/                # source edge-case + helper + registry-wiring tests (M4)
+   │  └─ parsers/                # parser edge-case + registry-wiring tests (M5a)
    ├─ integration/               # pipeline + external-service integration tests
    │  └─ test_upload_source.py   # UploadSource over a live filesystem upload dir (M4)
    └─ contracts/                 # per-interface contract test suites every plugin must pass

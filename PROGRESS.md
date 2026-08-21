@@ -5,7 +5,7 @@ Update this file in the same change as the implementation it describes.
 
 ## Status by Phase
 
-- Phase 1 — Production Ingestion Platform: **In progress** (M1–M4 done — 1A foundation complete; 1B sources underway)
+- Phase 1 — Production Ingestion Platform: **In progress** (M1–M5a done — 1A foundation complete; 1B sources underway)
 - Phase 2 — Evaluation Framework: Not started
 - Phase 3 — Agentic Ingestion: Not started
 - Phase 4 — Enterprise Features: Not started
@@ -18,6 +18,21 @@ Update this file in the same change as the implementation it describes.
 > - What was implemented
 > - Tests added (names / count)
 > - Verification result (pytest / lint / mypy status)
+
+### 2026-08-21 — M5a: Parser — Markdown (first parser, Decision B)
+- **What:** First real `Parser` plugin. `parsers/markdown.py` — `MarkdownParser` self-registered
+  `@register("parser","markdown",...)`, `parser_version = "markdown-it-py:0.1"`. `MarkdownIt("commonmark")
+  .enable("table")` (+ `front_matter` plugin when enabled) built once in `__init__`; one token-walk →
+  `ParsedDocument` with heading hierarchy (`heading_path`/`section`/`parent_id`), 1-indexed line
+  numbers, `toc`, frontmatter→`metadata`, GFM tables→`TableData`. `utf-8-sig` decode strips BOM,
+  preserves unicode/emoji/CJK; inline text from `inline.content` (keeps `` `code` ``/`**bold**`).
+  No typed parser errors (deferred to M5b). Moved `markdown-it-py` + `mdit-py-plugins` from
+  `[parsers]` extra to core `dependencies` (skeleton runs without torch); added `types-PyYAML` to
+  `dev` for mypy strict.
+- **Tests added:** 13 — `tests/contracts/test_markdown_parser_contract.py` (3), `tests/unit/parsers/
+  test_builtin_parsers.py` (4), `tests/unit/parsers/test_markdown.py` (9: edges 2.1/2.9/2.11–2.15).
+- **Verification:** `pytest` 184 passed · `ruff check .` + `ruff format --check .` clean (74 files) ·
+  `mypy src/open_rag` clean (35 files). 1B exit gate still open (M5b/c + M6).
 
 ### 2026-08-18 — M4: DocumentSource — local folder + upload
 - **What:** Two real `DocumentSource` plugins — **first milestone of 1B.** `sources/_errors.py`
@@ -134,6 +149,11 @@ Update this file in the same change as the implementation it describes.
 - 2026-07-31 — **Decision B (first parser) → Markdown first, then PDF.** Markdown first (M5a) for a fast
   end-to-end skeleton, then PDF via Docling (M5b). The shared `Parser` contract suite hardens the
   `ParsedDocument` schema across all formats regardless of build order.
+- 2026-08-21 — **M5a: `markdown-it-py` + `mdit-py-plugins` moved to core dependencies** (out of the
+  `[parsers]` extra). Markdown is the skeleton-enabling first parser, so a plain `pip install -e
+  ".[dev]"` must run the pipeline without pulling docling/torch (the `[parsers]` extra still owns the
+  heavy libs for M5b). Added `types-PyYAML` to the `dev` extra for the new `yaml` import under mypy
+  strict.
 - 2026-07-31 — **Decision C (embedding determinism) → accepted.** "Reproducible index" = same chunk IDs +
   same vectors-up-to-cosine-tolerance, NOT byte-identical (hosted APIs are non-deterministic; Ollama local
   is deterministic). Cache by `model_version + content_hash`; refuse to serve an index whose recorded

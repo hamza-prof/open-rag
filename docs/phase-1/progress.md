@@ -14,9 +14,9 @@ the issues faced *in this phase*.
 
 ## Phase-level status
 
-- **Phase 1 overall:** in progress (M1–M4 done — 1A foundation complete; 1B sources underway)
+- **Phase 1 overall:** in progress (M1–M5a done — 1A foundation complete; 1B sources underway)
 - **Phase 1A — Foundation & skeleton:** **done** (exit gate: `Fake*` impls pass every contract suite; empty pipeline assembles from config) — M1/M2/M3 complete
-- **Phase 1B — Sources & parsing:** in progress (M4 DocumentSource done; M5a/b/c parsers + M6 metadata remaining) — exit gate: any source doc parses through any parser; permission errors raise
+- **Phase 1B — Sources & parsing:** in progress (M4 DocumentSource + M5a Markdown parser done; M5b/c parsers + M6 metadata remaining) — exit gate: any source doc parses through any parser; permission errors raise
 - **Phase 1C — Chunking & embedding:** not started (exit gate: Ollama + OpenAI pass the *same* Embedder contract suite; swap = zero code changes)
 - **Phase 1D — Vector store & incremental indexing:** not started (exit gate: re-ingest unchanged = zero embed calls / zero writes; crash leaves reconcilable state)
 - **Phase 1E — Orchestration, delivery & operability:** not started (exit gate: `docker compose up` → upload → ingest → re-trigger = no-op, observable in Logfire)
@@ -31,7 +31,7 @@ the issues faced *in this phase*.
 | M2 | Core domain models | 1A | done | unit tests pass; `ruff`/`mypy` clean; edge 4.12 passing | 2026-07-31; see Implementation log |
 | M3 | Interfaces, registry, config, contract suites | 1A | done | `Fake*` per interface passes contract suite; config rejects unknown `type`; env override works | 2026-08-16; see Implementation log |
 | M4 | DocumentSource: local folder + upload | 1B | done | contract + edge-case tests pass | 2026-08-18; see Implementation log |
-| M5a | Parser: Markdown | 1B | not started | contract + edge-case tests; deterministic | First parser (Decision B) |
+| M5a | Parser: Markdown | 1B | done | contract + edge-case tests pass; deterministic | 2026-08-21; first parser (Decision B); see Implementation log |
 | M5b | Parser: PDF (Docling, A1) | 1B | not started | contract + edge-case tests; deterministic; <150MB peak | Decision A = A1 |
 | M5c | Parsers: HTML, DOCX, TXT | 1B | not started | each passes Parser contract suite + format edge cases | |
 | M6 | MetadataExtractor | 1B | not started | contract + edge-case tests; idempotent | |
@@ -83,6 +83,37 @@ Legend legend for "Exit gate met?" column will be filled per milestone as work l
   (603 stmts; `_fs.py` 91% — remaining lines are race-condition defensive `OSError`→`SourceError`
   guards that can't be triggered reliably without mocks). **M4 exit gate: PASSED.** 1B exit gate
   still open (needs M5a/b/c parsers + M6 metadata).
+
+### 2026-08-21 — M5a: Parser — Markdown (first parser, Decision B)
+- **What:** The first real `Parser` plugin. `src/open_rag/parsers/markdown.py` — `MarkdownParser(Parser)`
+  self-registered `@register("parser","markdown",...)` with `parser_version = "markdown-it-py:0.1"`
+  (stamped into `ParsedDocument`, part of the determinism contract §12). `MarkdownIt("commonmark")
+  .enable("table")` (+ `front_matter` plugin when `cfg.frontmatter`) built once in `__init__` and
+  reused; a single token-walk maps `heading_open`/`paragraph_open`/`fence`/`code_block`/
+  `bullet_list_open`/`ordered_list_open`/`table_open`/`front_matter` tokens to `Element`s. Heading
+  hierarchy via a `(level, text, eid)` stack → each element carries `heading_path`/`section`/
+  `parent_id`; 1-indexed line numbers from `token.map` (`utf-8-sig` decode strips a BOM that would
+  otherwise break leading-`#` heading detection; strict decode preserves unicode/emoji/CJK exactly).
+  Inline text read from the `inline` token's `.content` (faithful raw source — preserves `` `code` ``
+  and `**bold**` markup, never a `children` walk which would drop delimiters). Frontmatter →
+  `yaml.safe_load` → `ParsedDocument.metadata`; tables → `TableData(rows=[header, *body])`
+  (GFM has no spans/caption, so `spans=[]`/`html=None`); heading `toc` populated, else `None`.
+  No typed parser errors introduced (markdown is permissive; corrupt/binary edges deferred to M5b).
+  `MarkdownParserConfig` (M3) and the `openrag.parsers.markdown` entry point (M1) already existed —
+  only the module was missing. **Deps:** moved `markdown-it-py` + `mdit-py-plugins` from the
+  `[parsers]` extra to core `dependencies` so the skeleton runs on `pip install -e ".[dev]"` without
+  pulling docling/torch (Decision B rationale: markdown-first end-to-end skeleton). Added
+  `types-PyYAML` to the `dev` extra for the new `yaml` import under mypy strict.
+- **Tests added:** 13 new — `tests/contracts/test_markdown_parser_contract.py` (3:
+  `TestMarkdownParserContract(ParserContract)` — version nonempty, complete `ParsedDocument` with
+  propagated `doc_id`/`source`/`content_hash`, identical JSON across two parses), `tests/unit/parsers/
+  test_builtin_parsers.py` (4: `@register` wiring + `__config_model__` + `registry.build` from raw
+  config incl. `frontmatter: False`), `tests/unit/parsers/test_markdown.py` (9: edges 2.1 empty→zero
+  elements/not an error, 2.9 GFM table→`TableData`, 2.11 no headings, 2.12 frontmatter-only +
+  frontmatter-disabled, 2.13 fenced/indented/inline code verbatim, 2.14 unicode/emoji + BOM strip,
+  2.15 determinism + heading hierarchy + sequential ids). Edges 2.1/2.9/2.11–2.15 now `passing`.
+- **Verification:** `pytest` 184 passed (was 171) · `ruff check .` clean · `ruff format --check .`
+  clean (74 files) · `mypy src/open_rag` clean (35 files). 1B exit gate still open (needs M5b/c + M6).
 
 ### 2026-08-16 — M3: Interfaces, registry, config, contract suites
 - **What:** Turned the empty `interfaces/ registry/ config/ observability/ pipeline/` markers into a

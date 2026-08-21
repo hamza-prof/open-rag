@@ -15,6 +15,36 @@ When implementation introduces a topic the developer may not know deeply, add a 
 
 > Newest on top.
 
+### markdown-it-py: token stream, not HTML — M5a
+
+**What:** `markdown-it-py` is a CommonMark/GFM parser producing a flat `list[Token]` (a port of the
+JS `markdown-it`), not rendered HTML. `MarkdownIt("commonmark").parse(src, env)` returns tokens
+with `type, tag, nesting, map, level, children, content, info`. Block structure is encoded as
+`*_open`/`*_close` pairs (`nesting` +1/−1); inline content lives in a single `inline` token between
+them. `token.map` is `[start_line, end_line]` **0-indexed, end-exclusive** (or `None`).
+
+**Why we use it:** M5a needs structure (headings, code blocks, tables, lists) + source line numbers
+to build `Element`s — tokens give that directly; HTML would require a second parse.
+
+**Gotchas learned (verified against the live lib):**
+- The GFM **table** rule is **bundled, not a plugin** — enable with `md.enable("table")`, not a
+  `md.use(...)` plugin. GFM tables have no spans/caption, so `TableData.spans=[]`/`html=None`.
+- **Inline text:** read `inline.content` (faithful raw source, preserves `` `code` ``/`**bold**``
+  markup and `\n` from softbreaks). Do **not** walk `inline.children` concatenating `child.content`
+  — that drops `code_inline` backticks and emphasis delimiters.
+- **BOM:** `utf-8-sig` decode is mandatory. A leading U+FEFF reaching `parse()` is not stripped — it
+  lands in the first inline's content, pushing `#` off column 0 so `# Title` mis-parses as a paragraph.
+- `token.children` is `None` for every non-`inline` token. `token.map` is `None` for `th_open`/`td_open`.
+- Build `MarkdownIt` **once** and reuse — it's stateless across `parse()` calls (rule compilation is
+  done at construction). Pass a fresh `{}` as `env` per parse (it accumulates reference/footnote state).
+- Frontmatter via `mdit_py_plugins.front_matter.front_matter_plugin`; the `front_matter` token's
+  `content` is the raw YAML between the `---` delimiters — `yaml.safe_load` it ourselves (don't rely
+  on `token.meta`, which is version-dependent). It's `hidden=True` but still appears in the token list.
+- `html: False` (commonmark default) keeps raw HTML as literal paragraph text (no `html_block`
+  tokens to handle) — content-preserving for a text-extraction parser.
+
+**Reference:** https://markdown-it-py.readthedocs.io/
+
 ### Pydantic Logfire metric API (no `logfire.metrics` namespace) — M3
 
 **What:** Pydantic Logfire (v4.39.0) does **not** expose a `logfire.metrics` sub-namespace. Metrics are
