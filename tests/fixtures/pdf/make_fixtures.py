@@ -180,6 +180,35 @@ def make_footnote() -> bytes:
     return _one_page_pdf(content)
 
 
+def make_multi_page(n: int) -> bytes:
+    """``n``-page PDF, 30 text lines per page — in-memory input for the memory test (2.3).
+
+    Object layout: 1 Catalog, 2 Pages, then per page (Page, Contents) pairs at
+    3+2i / 4+2i, and the Helvetica font at 3+2n.
+    """
+    font_num = 3 + 2 * n
+    kids = " ".join(f"{3 + 2 * i} 0 R" for i in range(n))
+    objs: list[bytes] = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        f"<< /Type /Pages /Kids [{kids}] /Count {n} >>".encode(),
+    ]
+    for i in range(n):
+        page_num, content_num = 3 + 2 * i, 4 + 2 * i
+        content = "\n".join(
+            _text(72, 760 - 24 * line, 12, f"Page {i + 1} line {line + 1} of the large fixture.")
+            for line in range(30)
+        )
+        objs.append(
+            (
+                f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+                f"/Contents {content_num} 0 R /Resources << /Font << /F1 {font_num} 0 R >> >> >>"
+            ).encode()
+        )
+        objs.append(_stream_obj(content.encode()))
+    objs.append(_HELVETICA)
+    return _build(objs)
+
+
 def main() -> None:
     hello = make_hello()
     outputs = {

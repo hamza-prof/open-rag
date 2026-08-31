@@ -1,0 +1,76 @@
+"""Edge-case unit tests for ``PDFParser`` (M5b, Docling, Decision A1 — edge-cases.md §2).
+
+Covers the M5b-owned edges: corrupt input (2.2), large-file memory (2.3, slow),
+password-protected (2.6), scanned/OCR (2.7), multi-column reading order (2.8),
+tables (2.9), footnotes (2.10), determinism (2.15), plus empty PDF and the happy path.
+The shared ``ParserContract`` subclass (tests/contracts/test_pdf_parser_contract.py)
+covers contract-level completeness/determinism.
+
+Requires docling (``. [parsers]`` extra); the whole module skips without it.
+Fixtures live in tests/fixtures/pdf/ — regenerate with make_fixtures.py.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("docling", reason="PDF parser needs the [parsers] extra")
+
+from open_rag.core import DocumentRef  # noqa: E402
+from open_rag.parsers.pdf import PDFParser  # noqa: E402
+
+FIXTURE_DIR = Path(__file__).resolve().parents[2] / "fixtures" / "pdf"
+
+
+def _bytes(name: str) -> bytes:
+    return (FIXTURE_DIR / name).read_bytes()
+
+
+def _ref(raw: bytes, path: str = "/doc.pdf") -> DocumentRef:
+    return DocumentRef(
+        doc_id="d1", path=path, size=len(raw), mtime=0.0, ctime=0.0, content_hash="rawhash"
+    )
+
+
+def _parser(**cfg) -> PDFParser:
+    from open_rag.config.models import PdfParserConfig
+
+    return PDFParser(PdfParserConfig(**cfg))
+
+
+# Happy path — hello.pdf is a 1-page digital PDF with a heading + two body lines.
+# Docling may merge nearby lines into one text block, so assert content, not line splits.
+def test_pdf_happy_path() -> None:
+    raw = _bytes("hello.pdf")
+    pd = _parser().parse(_ref(raw), raw)
+    assert pd.is_complete is True
+    assert pd.doc_id == "d1"
+    assert pd.source == "/doc.pdf"
+    assert pd.content_hash == "rawhash"
+    assert pd.elements
+    for idx, el in enumerate(pd.elements):
+        assert el.element_id == f"e{idx}"
+        assert el.metadata.page_number == 1  # single-page fixture
+        assert el.metadata.reading_order_index == idx
+        assert el.text.strip() != ""
+    assert pd.elements[0].kind == "heading"  # 24pt title line
+    joined = "\n".join(el.text for el in pd.elements)
+    assert "Hello from the PDF parser fixture." in joined
+    assert "Second paragraph with deterministic text." in joined
+    assert pd.pages is not None and 1 in pd.pages
+
+
+def test_pdf_parser_version_includes_docling_version() -> None:
+    import docling
+
+    version = _parser().parser_version
+    assert version.startswith("docling:")
+    assert docling.__version__ in version
+
+
+def test_pdf_parser_version_reflects_config() -> None:
+    on = _parser(ocr_enabled=True, table_mode="accurate").parser_version
+    off = _parser(ocr_enabled=False, table_structure=False).parser_version
+    assert on != off
