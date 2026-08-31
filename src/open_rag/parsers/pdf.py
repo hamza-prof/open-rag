@@ -104,6 +104,14 @@ class PDFParser(Parser):
             PasswordProtectedError,
         )
 
+        # Docling reports encrypted PDFs as generically "not valid" (no password token in
+        # the error), so sniff the /Encrypt trailer marker before converting. A content
+        # stream containing the literal string would false-positive, but that still fails
+        # as a typed error — and Phase 1 has no credential plumbing, so any encrypted
+        # file is unparseable regardless.
+        if b"/Encrypt" in raw:
+            raise PasswordProtectedError(f"{ref.path}: encrypted or password-protected PDF")
+
         try:
             result = self._converter.convert(DocumentStream(name=ref.path, stream=BytesIO(raw)))
         except Exception as exc:
