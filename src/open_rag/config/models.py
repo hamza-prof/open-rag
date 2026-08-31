@@ -101,9 +101,15 @@ class MarkdownParserConfig(BaseModel):
 
 
 class PdfParserConfig(BaseModel):
+    """PDF (Docling) parser config. ``table_structure``/``table_mode`` map to docling's
+    ``PdfPipelineOptions.do_table_structure`` / ``TableFormerMode`` (M5b); ``ocr_enabled``
+    gates ``do_ocr`` for scanned pages (edge 2.7)."""
+
     type: Literal["pdf"] = "pdf"
     ocr_enabled: bool = True
     page_numbers: list[int] | None = None
+    table_structure: bool = True
+    table_mode: Literal["fast", "accurate"] = "accurate"
 
 
 class HtmlParserConfig(BaseModel):

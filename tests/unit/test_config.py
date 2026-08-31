@@ -122,3 +122,29 @@ def test_config_no_secret_leak() -> None:
     assert "sk-xxxx" not in repr(cfg)
     dumped = cfg.model_dump()
     assert "sk-xxxx" not in str(dumped)
+
+
+# ---------------------------------------------------------------------------
+# PdfParserConfig (M5b)
+# ---------------------------------------------------------------------------
+
+
+def test_pdf_parser_config_defaults() -> None:
+    from open_rag.config.models import PdfParserConfig
+
+    cfg = PdfParserConfig()
+    assert cfg.type == "pdf"
+    assert cfg.ocr_enabled is True
+    assert cfg.page_numbers is None
+    assert cfg.table_structure is True
+    assert cfg.table_mode == "accurate"
+
+
+def test_pdf_parser_config_table_mode_validated() -> None:
+    from pydantic import ValidationError
+
+    from open_rag.config.models import PdfParserConfig
+
+    PdfParserConfig(table_mode="fast", table_structure=False)  # valid
+    with pytest.raises(ValidationError):
+        PdfParserConfig(table_mode="precise")  # type: ignore[arg-type]
