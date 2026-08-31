@@ -88,3 +88,12 @@ def test_parser_corrupt_input_raises() -> None:
     with pytest.raises(CorruptDocumentError):
         raw = _bytes("corrupt.pdf")
         parser.parse(_ref(raw), raw)
+
+
+# 2.6 — password-protected PDF → typed error, no hang/crash.
+def test_pdf_password_protected() -> None:
+    from open_rag.parsers.errors import PasswordProtectedError
+
+    raw = _bytes("encrypted.pdf")
+    with pytest.raises(PasswordProtectedError):
+        _parser().parse(_ref(raw), raw)
