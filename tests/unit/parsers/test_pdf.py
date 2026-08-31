@@ -97,3 +97,12 @@ def test_pdf_password_protected() -> None:
     raw = _bytes("encrypted.pdf")
     with pytest.raises(PasswordProtectedError):
         _parser().parse(_ref(raw), raw)
+
+
+# Empty PDF (valid structure, zero content) → EmptyDocumentError, not a silent empty doc.
+def test_pdf_empty_raises() -> None:
+    from open_rag.parsers.errors import EmptyDocumentError
+
+    raw = _bytes("empty.pdf")
+    with pytest.raises(EmptyDocumentError):
+        _parser().parse(_ref(raw), raw)
