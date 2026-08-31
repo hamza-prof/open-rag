@@ -106,3 +106,15 @@ def test_pdf_empty_raises() -> None:
     raw = _bytes("empty.pdf")
     with pytest.raises(EmptyDocumentError):
         _parser().parse(_ref(raw), raw)
+
+
+# 2.7 — scanned (image-only) PDF → OCR recovers text.
+@pytest.mark.slow
+def test_pdf_scanned_ocr() -> None:
+    raw = _bytes("scanned.pdf")
+    pd = _parser().parse(_ref(raw), raw)
+    assert pd.is_complete is True
+    text = " ".join(el.text for el in pd.elements).lower()
+    tokens = {"hello", "ocr", "123", "scanned", "page", "text", "layer"}
+    recovered = sum(1 for t in tokens if t in text)
+    assert recovered >= 3, f"OCR recovered too little: {text!r} (tokens hit: {recovered})"
