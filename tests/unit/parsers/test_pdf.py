@@ -74,3 +74,17 @@ def test_pdf_parser_version_reflects_config() -> None:
     on = _parser(ocr_enabled=True, table_mode="accurate").parser_version
     off = _parser(ocr_enabled=False, table_structure=False).parser_version
     assert on != off
+
+
+
+
+# 2.2 — corrupt input → typed error, never partial silent output.
+def test_parser_corrupt_input_raises() -> None:
+    from open_rag.parsers.errors import CorruptDocumentError
+
+    parser = _parser()
+    with pytest.raises(CorruptDocumentError):
+        parser.parse(_ref(b"clearly not a pdf at all"), b"clearly not a pdf at all")
+    with pytest.raises(CorruptDocumentError):
+        raw = _bytes("corrupt.pdf")
+        parser.parse(_ref(raw), raw)
