@@ -10,8 +10,10 @@ dict, and ``parser_version`` is the stable string stamped into every ``ParsedDoc
 from __future__ import annotations
 
 import open_rag.parsers.markdown  # noqa: F401  -- triggers @register on import
-from open_rag.config.models import MarkdownParserConfig
+import open_rag.parsers.pdf  # noqa: F401  -- triggers @register on import (docling-free module)
+from open_rag.config.models import MarkdownParserConfig, PdfParserConfig
 from open_rag.parsers.markdown import MarkdownParser
+from open_rag.parsers.pdf import PDFParser
 from open_rag.registry.registry import default_registry
 
 
@@ -34,3 +36,33 @@ def test_build_markdown_frontmatter_disabled() -> None:
         "parser", "markdown", {"type": "markdown", "frontmatter": False}
     )
     assert isinstance(parser, MarkdownParser)
+
+
+# M5b — PDFParser registers docling-free (lazy imports); building needs the [parsers] extra.
+
+
+def test_pdf_registered_on_default_registry() -> None:
+    assert "pdf" in default_registry.names("parser")
+
+
+def test_pdf_exposes_config_model() -> None:
+    assert PDFParser.__config_model__ is PdfParserConfig
+
+
+def test_pdf_module_imports_without_docling() -> None:
+    """Importing the module (and thus @register) must not require the [parsers] extra."""
+    import importlib
+
+    import open_rag.parsers.pdf as pdf_mod
+
+    importlib.reload(pdf_mod)  # re-executes module top level incl. @register
+    assert PDFParser.__config_model__ is PdfParserConfig
+
+
+def test_build_pdf_from_raw_config() -> None:
+    import pytest
+
+    pytest.importorskip("docling", reason="PDF parser needs the [parsers] extra")
+    parser = default_registry.build("parser", "pdf", {"type": "pdf"})
+    assert isinstance(parser, PDFParser)
+    assert parser.parser_version.startswith("docling:")
