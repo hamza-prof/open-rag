@@ -118,3 +118,41 @@ def test_pdf_scanned_ocr() -> None:
     tokens = {"hello", "ocr", "123", "scanned", "page", "text", "layer"}
     recovered = sum(1 for t in tokens if t in text)
     assert recovered >= 3, f"OCR recovered too little: {text!r} (tokens hit: {recovered})"
+
+
+# 2.9 — table PDF → exactly one table element with grid rows.
+def test_pdf_tables() -> None:
+    raw = _bytes("table.pdf")
+    pd = _parser().parse(_ref(raw), raw)
+    tables = [el for el in pd.elements if el.kind == "table"]
+    assert len(tables) == 1
+    table = tables[0].table
+    assert table is not None
+    assert ["Name", "Score", "Grade"] in table.rows
+    assert ["Alice", "95", "A"] in table.rows
+    assert ["Bob", "82", "B"] in table.rows
+    assert len(table.rows) == 3
+
+
+# 2.8 — multi-column: right column is drawn FIRST; reading order must put left first.
+# Known limitation (agreed in the M5b plan): reading order is delegated to docling's
+# layout model (Decision A1 — no second library), and that model merges this synthetic
+# two-column page into one text block, so the element order follows draw order. A
+# custom column-detection pass is deferred (see docs/phase-1/edge-cases.md); if docling
+# starts splitting the fixture, this xfail flips to a real pass.
+@pytest.mark.xfail(
+    strict=False,
+    reason="docling layout model merges synthetic 2-col page into one block; "
+    "custom column detection deferred (edge 2.8)",
+)
+def test_pdf_multi_column() -> None:
+    raw = _bytes("twocol.pdf")
+    pd = _parser().parse(_ref(raw), raw)
+    texts = [el.text for el in pd.elements]
+    joined = "\n".join(texts)
+    assert "LEFT-0" in joined and "RIGHT-0" in joined
+    left = next(i for i, t in enumerate(texts) if "LEFT-0" in t)
+    right = next(i for i, t in enumerate(texts) if "RIGHT-0" in t)
+    assert left < right, f"reading order reversed: {texts}"
+
+
