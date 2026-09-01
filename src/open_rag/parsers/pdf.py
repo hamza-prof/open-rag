@@ -31,6 +31,7 @@ from open_rag.registry.registry import register
 if TYPE_CHECKING:  # typing only — no docling import at module level (M5b lazy-import rule)
     from docling.document_converter import DocumentConverter
     from docling_core.types.doc.items.node import NodeItem
+    from docling_core.types.doc.items.table.table import TableItem
     from docling_core.types.doc.items.text import TextItem
 
     from open_rag.core import Element
@@ -129,8 +130,11 @@ class PDFParser(Parser):
 
         elements: list[Element] = []
         for item, _level in result.document.iterate_items():
-            if _is_textual(item) and item.text.strip():
-                elements.append(_to_element(item, idx=len(elements)))
+            if _is_textual(item):
+                if item.text.strip():
+                    elements.append(_to_element(item, idx=len(elements)))
+            elif _is_table(item):
+                elements.append(_to_table_element(item, idx=len(elements)))
         if not elements:
             raise EmptyDocumentError(
                 f"{ref.path}: parsed successfully but contains no extractable content"
@@ -162,10 +166,51 @@ def _looks_encrypted_text(message: str) -> bool:
 
 
 def _is_textual(item: NodeItem) -> TypeGuard[TextItem]:
-    """Narrow an ``iterate_items`` node to a text-bearing item (tables come later, 2.9)."""
+    """Narrow an ``iterate_items`` node to a text-bearing item."""
     from docling_core.types.doc.items.text import TextItem
 
     return isinstance(item, TextItem)
+
+
+def _is_table(item: NodeItem) -> TypeGuard[TableItem]:
+    """Narrow an ``iterate_items`` node to a table item (edge 2.9)."""
+    from docling_core.types.doc.items.table.table import TableItem
+
+    return isinstance(item, TableItem)
+
+
+def _to_table_element(item: TableItem, idx: int) -> Element:
+    """Map a docling table item to a ``kind=table`` ``Element`` with ``TableData`` (2.9).
+
+    The grid is rebuilt from ``TableCell`` offsets; merged cells are recorded in
+    ``TableData.spans`` as ``(row, col, row_span, col_span)``. Merged-cell coverage and
+    HTML export (impl-plan §9.2 "grid + html") are deferred — rows/caption land first.
+    """
+    from open_rag.core import Element, ElementMetadata, TableData
+
+    data = item.data
+    grid = [["" for _ in range(data.num_cols)] for _ in range(data.num_rows)]
+    spans: list[tuple[int, int, int, int]] = []
+    for cell in data.table_cells:
+        row, col = cell.start_row_offset_idx, cell.start_col_offset_idx
+        if 0 <= row < data.num_rows and 0 <= col < data.num_cols:
+            grid[row][col] = cell.text
+        if cell.row_span > 1 or cell.col_span > 1:
+            spans.append((row, col, cell.row_span, cell.col_span))
+
+    prov = item.prov[0] if item.prov else None
+    return Element(
+        element_id=f"e{idx}",
+        kind="table",
+        text="",
+        metadata=ElementMetadata(
+            source="pdf",
+            page_number=prov.page_no if prov else None,
+            reading_order_index=idx,
+            content_layer=str(item.content_layer),
+        ),
+        table=TableData(rows=grid, caption=None, spans=spans, html=None),
+    )
 
 
 def _to_element(item: TextItem, idx: int) -> Element:

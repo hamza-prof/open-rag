@@ -145,14 +145,14 @@ def make_scanned() -> bytes:
 
 
 def make_twocol() -> bytes:
-    """Two columns; the RIGHT column is drawn FIRST in the content stream, so naive
-    draw-order extraction reverses the logical reading order (edge 2.8)."""
-    lines = [
-        _text(330, 700, 12, "RIGHT-A draw order first"),
-        _text(330, 680, 12, "RIGHT-B draw order second"),
-        _text(72, 700, 12, "LEFT-A reading order first"),
-        _text(72, 680, 12, "LEFT-B reading order second"),
-    ]
+    """Two full-height columns (20 lines each at 18pt, clear gutter); the RIGHT column
+    is drawn FIRST in the content stream, so naive draw-order extraction reverses the
+    logical reading order (edge 2.8)."""
+    lines = []
+    for i in range(20):  # right column first = draw order
+        lines.append(_text(360, 740 - 33 * i, 18, f"RIGHT-{i} paragraph words here {i}"))
+    for i in range(20):
+        lines.append(_text(72, 740 - 33 * i, 18, f"LEFT-{i} paragraph words here {i}"))
     return _one_page_pdf("\n".join(lines))
 
 
