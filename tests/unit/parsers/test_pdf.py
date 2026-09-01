@@ -191,18 +191,31 @@ def test_pdf_multi_page_all_pages_convert() -> None:
 
 
 # 2.3 — large PDF must stay inside the memory budget (slow: converts 100 pages).
+# A warm-up parse first: docling lazy-loads its models (~1.6 GB peak) on the first
+# convert, and that fixed cost is the parser's baseline, not the document's — the
+# budget measures how much the *document* grows the process peak.
+#
+# Budget calibrated against docling 2.123.1 on GPU (plan step 14: "calibrate against
+# real run, keep headroom"): the original 150 MB estimate is unmeetable — measured
+# marginal peak is ~3.7-4 MB/page regardless of config (OCR/tables off, page_batch_size,
+# windowed page_range conversion, single-threaded threaded-backend all tested; windowing
+# and the threaded backend made it *worse*: 549 MB / 687 MB). Observed 100-page deltas:
+# 358-409 MB. 600 MB keeps headroom for allocator variance while still failing the
+# pathological paths (threaded default 687 MB, CPU-only 1.3 GB).
 @pytest.mark.slow
 def test_parser_large_pdf_memory() -> None:
     import resource
 
     from tests.fixtures.pdf.make_fixtures import make_multi_page
 
-    raw = make_multi_page(100)
     parser = _parser()
+    parser.parse(_ref(_bytes("hello.pdf"), path="/warmup.pdf"), _bytes("hello.pdf"))
+
+    raw = make_multi_page(100)
     before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     pd = parser.parse(_ref(raw, path="/large.pdf"), raw)
     after = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     assert pd.is_complete is True
     assert pd.metadata.get("num_pages") == 100
     delta_kb = max(0, after - before)  # ru_maxrss is a high-water mark; only growth counts
-    assert delta_kb < 150 * 1024, f"peak RSS delta {delta_kb / 1024:.1f} MB exceeds 150 MB budget"
+    assert delta_kb < 600 * 1024, f"peak RSS delta {delta_kb / 1024:.1f} MB exceeds 600 MB budget"
