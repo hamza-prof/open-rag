@@ -193,7 +193,7 @@ def make_multi_page(n: int) -> bytes:
         f"<< /Type /Pages /Kids [{kids}] /Count {n} >>".encode(),
     ]
     for i in range(n):
-        page_num, content_num = 3 + 2 * i, 4 + 2 * i
+        content_num = 4 + 2 * i
         content = "\n".join(
             _text(72, 760 - 24 * line, 12, f"Page {i + 1} line {line + 1} of the large fixture.")
             for line in range(30)

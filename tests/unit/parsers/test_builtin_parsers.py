@@ -64,5 +64,9 @@ def test_build_pdf_from_raw_config() -> None:
 
     pytest.importorskip("docling", reason="PDF parser needs the [parsers] extra")
     parser = default_registry.build("parser", "pdf", {"type": "pdf"})
-    assert isinstance(parser, PDFParser)
+    # Resolve through the module: the reload test above re-executes the module and
+    # re-registers a fresh class object, so the file-level `PDFParser` name can be stale.
+    import open_rag.parsers.pdf as pdf_mod
+
+    assert isinstance(parser, pdf_mod.PDFParser)
     assert parser.parser_version.startswith("docling:")
