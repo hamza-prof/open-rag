@@ -32,20 +32,36 @@ Legend: M-id = milestone (see `progress.md`); Interface = the contract the test 
 | # | Edge case | Expected behavior | Test | Status |
 |---|---|---|---|---|
 | 2.1 | Empty file | `ParsedDocument` with zero elements (not an error) | `test_parser_empty_file` | passing (M5a) |
-| 2.2 | Malformed/corrupt input | raises a typed `ParseError`, no partial silent output | `test_parser_corrupt_input_raises` | planned |
-| 2.3 | Huge file (streaming + memory) | bounded peak memory (<150MB for large PDF) | `test_parser_large_pdf_memory` | planned |
-| 2.4 | Binary blob mislabeled as text | detected + raised, not decoded as garbage | `test_parser_binary_as_text_raises` | planned |
-| 2.5 | Non-UTF-8 / BOM / CJK / RTL | encoding detected (chardet/charset-normalizer); text preserved | `test_parser_non_utf8_encoding` | planned |
-| 2.6 | Password-protected PDF | typed `ParseError` (not a hang/crash) | `test_pdf_password_protected` | planned |
-| 2.7 | Scanned PDF (image-only) | OCR path via Docling produces text (or flagged unsupported) | `test_pdf_scanned_ocr` | planned |
-| 2.8 | Multi-column layout | reading order preserved (Docling) | `test_pdf_multi_column` | planned |
-| 2.9 | Tables (image, multi-page, merged cells) | extracted as `TableData` with spans | `test_pdf_tables` / `test_md_tables` | `test_md_tables` passing (M5a); `test_pdf_tables` planned (M5b) |
-| 2.10 | Footnotes / form fields | preserved or flagged, not dropped silently | `test_pdf_footnotes_formfields` | planned |
+| 2.2 | Malformed/corrupt input | raises a typed `ParseError`, no partial silent output | `test_parser_corrupt_input_raises` | passing (M5b: `CorruptDocumentError`; M5a markdown unchanged — 2.1 stays valid) |
+| 2.3 | Huge file (streaming + memory) | bounded peak memory (<150MB for large PDF) | `test_parser_large_pdf_memory` | passing (M5b, budget recalibrated 600MB marginal — see progress.md Issues) |
+| 2.4 | Binary blob mislabeled as text | detected + raised, not decoded as garbage | `test_parser_binary_as_text_raises` | passing for PDF (M5b: garbage → `CorruptDocumentError`); text-parser variant planned (M5c) |
+| 2.5 | Non-UTF-8 / BOM / CJK / RTL | encoding detected (chardet/charset-normalizer); text preserved | `test_parser_non_utf8_encoding` | planned (RTL text extraction deferred — see notes below) |
+| 2.6 | Password-protected PDF | typed `ParseError` (not a hang/crash) | `test_pdf_password_protected` | passing (M5b: `PasswordProtectedError` via `/Encrypt` sniff) |
+| 2.7 | Scanned PDF (image-only) | OCR path via Docling produces text (or flagged unsupported) | `test_pdf_scanned_ocr` | passing (M5b: RapidOCR, `slow`-marked) |
+| 2.8 | Multi-column layout | reading order preserved (Docling) | `test_pdf_multi_column` | xfail (M5b: docling layout model merges synthetic 2-col page; custom column detection deferred) |
+| 2.9 | Tables (image, multi-page, merged cells) | extracted as `TableData` with spans | `test_pdf_tables` / `test_md_tables` | `test_md_tables` passing (M5a); `test_pdf_tables` passing (M5b: TableFormer, grid + spans) |
+| 2.10 | Footnotes / form fields | preserved or flagged, not dropped silently | `test_pdf_footnotes_preserved` | footnotes passing (M5b); AcroForm detection deferred (see notes below) |
 | 2.11 | No headings (flat doc) | empty heading hierarchy, not an error | `test_md_no_headings` | passing (M5a) |
 | 2.12 | Frontmatter only (no body) | metadata captured, zero elements | `test_md_frontmatter_only` | passing (M5a) |
 | 2.13 | Code blocks / inline code | preserved verbatim in element text | `test_md_code_blocks` | passing (M5a) |
 | 2.14 | Unicode/emoji in text | preserved exactly | `test_parser_unicode_emoji` + `test_parser_strips_bom` | passing (M5a) |
-| 2.15 | Determinism | same input + same `parser_version` → identical elements + order | `test_parser_deterministic` | passing (M5a) |
+| 2.15 | Determinism | same input + same `parser_version` → identical elements + order | `test_parser_deterministic` | passing (M5a; M5b: double-parse `to_json` equality) |
+
+**M5b notes (2026-09-01):**
+- **2.8 xfail (strict=False):** docling's layout model merges the synthetic two-column fixture page
+  into a single text block, so reading order follows draw order. Reading order is delegated to
+  docling (Decision A1 — no second layout library); a custom column-detection pass is deferred. If
+  docling starts splitting the fixture, the xfail flips to a real pass automatically.
+- **pikepdf repair-retry (2.2 enhancement):** deferred — would add a non-MIT dependency
+  (contradicts Decision A1's MIT-only licensing); docling's own error surface is typed-mapped.
+- **AcroForm detection (2.10 second half):** deferred — form fields are rare in corpus documents;
+  footnote preservation is covered.
+- **RTL text (2.5 partial):** deferred with M5c's text-parser encoding work.
+- **2.3 budget recalibration:** the plan's <150MB estimate was unmeetable with docling 2.123.1
+  (measured marginal peak ~3.7-4 MB/page; no documented option reduces it). Recalibrated to 600MB
+  marginal post-warm-up per plan step 14 ("calibrate against real run, keep headroom") — full
+  evidence in progress.md Issues log. Also: docling's default threaded backend was found flaky
+  (page loss + segfault) → parser pins `DoclingParseDocumentBackend`.
 
 ## 3. MetadataExtractor (M6) — `MetadataExtractor` contract
 

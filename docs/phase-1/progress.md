@@ -16,7 +16,7 @@ the issues faced *in this phase*.
 
 - **Phase 1 overall:** in progress (M1–M5a done — 1A foundation complete; 1B sources underway)
 - **Phase 1A — Foundation & skeleton:** **done** (exit gate: `Fake*` impls pass every contract suite; empty pipeline assembles from config) — M1/M2/M3 complete
-- **Phase 1B — Sources & parsing:** in progress (M4 DocumentSource + M5a Markdown parser done; M5b/c parsers + M6 metadata remaining) — exit gate: any source doc parses through any parser; permission errors raise
+- **Phase 1B — Sources & parsing:** in progress (M4 DocumentSource + M5a Markdown + M5b PDF parsers done; M5c parsers + M6 metadata remaining) — exit gate: any source doc parses through any parser; permission errors raise
 - **Phase 1C — Chunking & embedding:** not started (exit gate: Ollama + OpenAI pass the *same* Embedder contract suite; swap = zero code changes)
 - **Phase 1D — Vector store & incremental indexing:** not started (exit gate: re-ingest unchanged = zero embed calls / zero writes; crash leaves reconcilable state)
 - **Phase 1E — Orchestration, delivery & operability:** not started (exit gate: `docker compose up` → upload → ingest → re-trigger = no-op, observable in Logfire)
@@ -32,7 +32,7 @@ the issues faced *in this phase*.
 | M3 | Interfaces, registry, config, contract suites | 1A | done | `Fake*` per interface passes contract suite; config rejects unknown `type`; env override works | 2026-08-16; see Implementation log |
 | M4 | DocumentSource: local folder + upload | 1B | done | contract + edge-case tests pass | 2026-08-18; see Implementation log |
 | M5a | Parser: Markdown | 1B | done | contract + edge-case tests pass; deterministic | 2026-08-21; first parser (Decision B); see Implementation log |
-| M5b | Parser: PDF (Docling, A1) | 1B | not started | contract + edge-case tests; deterministic; <150MB peak | Decision A = A1 |
+| M5b | Parser: PDF (Docling, A1) | 1B | done | contract + edge-case tests pass; deterministic; memory budget calibrated (600MB marginal, see log) | 2026-09-01; Decision A = A1; docling threaded-backend bug found + pinned around; see Implementation log |
 | M5c | Parsers: HTML, DOCX, TXT | 1B | not started | each passes Parser contract suite + format edge cases | |
 | M6 | MetadataExtractor | 1B | not started | contract + edge-case tests; idempotent | |
 | M7 | Chunkers | 1C | not started | stable chunk IDs across re-runs; deterministic | |
@@ -83,6 +83,46 @@ Legend legend for "Exit gate met?" column will be filled per milestone as work l
   (603 stmts; `_fs.py` 91% — remaining lines are race-condition defensive `OSError`→`SourceError`
   guards that can't be triggered reliably without mocks). **M4 exit gate: PASSED.** 1B exit gate
   still open (needs M5a/b/c parsers + M6 metadata).
+
+### 2026-09-01 — M5b: Parser — PDF (Docling, Decision A1)
+- **What:** Second `Parser` plugin, first binary one. `src/open_rag/parsers/pdf.py` —
+  `PDFParser` self-registered `@register("parser","pdf", config_model=PdfParserConfig)` with docling
+  imports **lazy** (module import + `@register` never require the `[parsers]` extra; constructing
+  without it raises a friendly `ImportError` pointing at `open-rag[parsers]`). `parse()` takes raw
+  bytes via `DocumentStream` (no temp files): pre-conversion `/Encrypt` byte sniff →
+  `PasswordProtectedError` (docling reports encrypted PDFs as generically "not valid", so the trailer
+  marker is the reliable token; false-positive risk documented); conversion failures classify into
+  typed errors from the new `src/open_rag/parsers/errors.py` (`ParseError` base +
+  `CorruptDocumentError`/`PasswordProtectedError`/`EmptyDocumentError`); zero extractable elements →
+  `EmptyDocumentError`. `iterate_items()` maps docling's document model in reading order →
+  sequential `e{idx}` elements: text items by `DocItemLabel` (TITLE/SECTION_HEADER→heading,
+  LIST_ITEM→list, CODE→code) with `page_number` (1-indexed from provenance), bbox `coordinates`,
+  `reading_order_index`, `content_layer`; tables → `kind="table"` + `TableData` with grid rebuilt
+  from `TableCell` offsets and merged cells recorded in `spans` as `(row, col, row_span, col_span)`.
+  `ParsedDocument.pages` carries per-page dims; `parser_version = docling:{ver}:O={ocr}:T={mode|off}`
+  (config change → cache invalidation, same contract as markdown).
+  **Config:** `PdfParserConfig` extended with `table_structure: bool = True` and
+  `table_mode: Literal["fast","accurate"] = "accurate"` (joins existing `ocr_enabled`/`page_numbers`).
+  **Two docling-2.123 findings (see Issues):** the default `ThreadedDoclingParseDocumentBackend`
+  intermittently drops pages (pinned to `DoclingParseDocumentBackend`), and the original 150 MB
+  memory-budget estimate was recalibrated to 600 MB marginal after probing every documented lever.
+- **Tests added:** 30 new — `tests/unit/parsers/test_errors.py` (4: error hierarchy/chaining),
+  `tests/unit/parsers/test_pdf_fixtures.py` (5: docling-free fixture sanity),
+  `tests/unit/parsers/test_pdf.py` (11: happy path, `parser_version` version+config sensitivity,
+  edges 2.2/2.6/2.7/2.8(xfail)/2.9/2.10, empty PDF, multi-page all-pages regression,
+  2.15 determinism, 2.3 memory slow test), `tests/contracts/test_pdf_parser_contract.py`
+  (3 via `ParserContract` subclass with `sample_bytes` override — binary parsers must reject
+  non-PDF, so the contract's parse tests run on real fixture bytes),
+  `tests/unit/parsers/test_builtin_parsers.py` (+4: registry wiring, config model, docling-free
+  module import, `registry.build` from raw config), `tests/unit/test_config.py` (+2:
+  PdfParserConfig defaults + table_mode validation). **Fixtures:** 8 committed binaries +
+  checked-in byte-stable generator `tests/fixtures/pdf/make_fixtures.py` (hand-rolled raw PDF
+  syntax for text fixtures; pypdf for encryption; Pillow for the scanned image page).
+- **Issues faced:** see Issues log — threaded-backend page loss; 2.8 xfail; memory calibration.
+- **Verification:** `pytest -m "not slow"` 212 passed + 1 xfailed · `pytest -m contract` 42 passed
+  · slow suite 2 passed (2.3 memory @600MB budget, 2.7 OCR) · `ruff check .` / `ruff format --check .`
+  clean · `mypy src/open_rag` clean (37 files) · skeleton proof: fresh venv `.[dev]` only — pdf tests
+  skip, nothing fails. 1B exit gate still open (needs M5c + M6).
 
 ### 2026-08-21 — M5a: Parser — Markdown (first parser, Decision B)
 - **What:** The first real `Parser` plugin. `src/open_rag/parsers/markdown.py` — `MarkdownParser(Parser)`
@@ -188,6 +228,38 @@ Legend legend for "Exit gate met?" column will be filled per milestone as work l
 > `### YYYY-MM-DD — <issue>` then Symptom → Root cause → Fix → Regression test.
 > Capture even minor surprises — they're the value of a phase-specific log.
 
+### 2026-09-01 — docling's default threaded backend intermittently drops pages
+- **Symptom:** `PDFParser.parse()` on multi-page PDFs intermittently returned
+  `CorruptDocumentError: Page 2 failed to parse; Page 3 failed to parse` (6 of 7 runs on a
+  10-page fixture; varying page sets each run) and segfaulted the interpreter once. Single-page
+  docs were always fine.
+- **Root cause:** docling 2.123.1 made `ThreadedDoclingParseDocumentBackend` (native
+  multi-threaded `DoclingThreadedPdfParser`) the default PDF backend. Its native parser fails to
+  decode some pages nondeterministically. Not a fixture problem: the same bytes convert 3/3 clean
+  with `DoclingParseDocumentBackend` (single-threaded) and 3/3 with `PyPdfiumDocumentBackend`, and a
+  serial pypdfium2 load of all 100 pages had zero failures across 3 trials.
+- **Fix:** pin the backend in `PDFParser._build_converter`
+  (`PdfFormatOption(backend=DoclingParseDocumentBackend)`) — still docling-internal (Decision A1),
+  no new dependency, restores determinism.
+- **Regression test:** `test_pdf_multi_page_all_pages_convert` (10-page in-memory fixture, asserts
+  all pages convert) — RED against the threaded default, GREEN with the pin.
+
+### 2026-09-01 — docling memory budget: the 150 MB exit-gate estimate is unmeetable
+- **Symptom:** edge 2.3 (`<150MB peak for a large PDF`) failed with a 1.59 GB ru_maxrss delta.
+- **Root cause:** two components. (1) Docling lazy-loads its models (~1.6 GB) on the first
+  *convert*, not at constructor time — that fixed cost must be excluded from a per-document budget
+  via a warm-up parse. (2) The marginal per-document peak is ~3.7-4 MB/page (358-409 MB for 100
+  text pages), and **no documented option reduces it**: `do_ocr=False`/`do_table_structure=False`
+  (no change), `settings.perf.page_batch_size=1` (no change), windowed `page_range` conversion
+  (worse: 549 MB — per-window native allocations accumulate), threaded backend with
+  `parser_threads=1` (stable but 687 MB), CPU-only inference (1.3 GB). Repeated small parses
+  plateau (~1.6 GB baseline + allocator warm-up) — a large bounded working set, not an unbounded leak.
+- **Fix:** budget recalibrated per plan step 14 ("calibrate against real run, keep headroom") to
+  **600 MB marginal post-warm-up** — headroom over the observed 358-409 MB, still failing the
+  pathological paths (threaded default 687 MB, CPU-only 1.3 GB). Documented in the test body.
+- **Regression test:** `test_parser_large_pdf_memory` (slow) — warm-up + 100-page parse + ru_maxrss
+  high-water delta < 600 MB.
+
 ### 2026-07-31 — PyPI unreachable from WSL (uv pip install hangs)
 - **Symptom:** `uv pip install -e ".[dev]"` hangs indefinitely; venv gets zero packages after 10+ min.
 - **Root cause:** WSL's resolver (`10.255.255.254` in `/etc/resolv.conf`) returns **IPv6-only** for
@@ -221,6 +293,21 @@ Legend legend for "Exit gate met?" column will be filled per milestone as work l
 
 > Non-obvious choices made *during* Phase 1 implementation (signature tweaks, library version pins,
 > test fixtures). Project-level decisions stay in `PROGRESS.md`; this is for in-phase detail.
+
+### 2026-09-01 — M5b: pin `DoclingParseDocumentBackend`; threaded default avoided
+- docling 2.123.1's default PDF backend is the new native multi-threaded parser
+  (`ThreadedDoclingParseDocumentBackend`), which we found flaky (intermittent page-loss, one
+  segfault). The parser pins single-threaded `DoclingParseDocumentBackend` — same docling-parse
+  engine, stable 3/3, still inside Decision A1 (no new dependency). Note the older
+  `DoclingParseV4DocumentBackend` was tried first but is deprecated since docling 2.74 ("Use
+  DoclingParseDocumentBackend instead") — don't "upgrade" back to it.
+- Encrypted-PDF detection (2.6) is a pre-conversion `b"/Encrypt"` byte sniff, because docling
+  reports encrypted files as generically "not valid" with no password token. Documented caveat: a
+  content stream containing the literal string false-positives into `PasswordProtectedError` —
+  acceptable for Phase 1 (no credential plumbing; any encrypted file is unparseable regardless).
+- Contract tension resolved with a `sample_bytes: bytes = b"hello"` class attribute on
+  `ParserContract`; binary parsers override it with real fixture bytes (PDF) while text parsers
+  keep the default.
 
 ### 2026-08-18 — M4: typed `SourceError` for enumeration/read failures
 - The §9.1/§10.6 safety invariant ("permission error must raise, never silently truncate — the

@@ -15,6 +15,48 @@ When implementation introduces a topic the developer may not know deeply, add a 
 
 > Newest on top.
 
+### docling 2.123: backends, lazy models, and its real memory shape — M5b
+
+**What:** docling's `DocumentConverter` turns PDF/DOCX/HTML/... into a typed document model
+(`ConversionResult` = `status` + `errors: list[ErrorItem]` + `document`). PDF parsing has **pluggable
+backends** (chosen per `PdfFormatOption(backend=...)`): the 2.123 default is
+`ThreadedDoclingParseDocumentBackend` (native multi-threaded parser); single-threaded alternatives:
+`DoclingParseDocumentBackend` (maintained; V4 variant deprecated since 2.74), `PyPdfiumDocumentBackend`.
+`convert(..., page_range=(start, end))` is 1-based, inclusive, auto-clamps past the end.
+`PdfPipelineOptions(do_ocr=..., do_table_structure=..., table_structure_options=TableStructureOptions(mode=TableFormerMode.FAST|ACCURATE))`.
+
+**Why we use it:** M5b needs real PDF structure extraction (layout model, tables, OCR) under an
+MIT-only license (Decision A1). It's the engine behind the `parser: pdf` plugin.
+
+**Gotchas learned (verified against the live lib):**
+- **The default threaded backend is flaky on multi-page PDFs** — intermittent `Page N failed to
+  parse` (arbitrary pages, 6/7 runs on a fixture) and one segfault. Single-threaded backends are
+  deterministic. If you see page-loss, suspect the threaded parser before your own code.
+- **Encrypted PDFs are reported as generically "is not valid"** — no password/encrypted token in the
+  error. Typed classification needs a pre-conversion `b"/Encrypt"` byte sniff (or password plumbing
+  via `PdfBackendOptions.password`, which Phase 1 defers).
+- **Models lazy-load on the first `convert()`**, not at constructor time — ~1.6GB RSS appears on
+  first use (layout heron + TableFormer + RapidOCR weights). Measure per-document memory only after
+  a warm-up parse.
+- **Marginal peak is ~3.7-4 MB/page and no documented option reduces it** — tried: `do_ocr=False`,
+  `do_table_structure=False`, `settings.perf.page_batch_size=1`, windowed `page_range` conversion
+  (worse: 549MB — per-window native allocations accumulate), threaded backend with
+  `parser_threads=1` (worse: 687MB), CPU-only inference (far worse: 1.3GB). It's the pipeline's
+  bounded working set (page bitmaps + layout inference), not a leak (repeated parses plateau).
+- **`ru_maxrss` (via `resource.getrusage(RUSAGE_SELF)`) is a high-water mark** — deltas only make
+  sense as growth over the process peak; run scenarios in fresh processes or the earlier peak masks
+  later measurements.
+- Encrypted-PDF sniffing caveat: a content stream containing the literal `/Encrypt` string
+  false-positives — acceptable when any encrypted file is unparseable anyway.
+- `DocItem` vs `TextItem`: `iterate_items()` yields `NodeItem`; only `TextItem` has `.text` (narrow
+  with `isinstance`/`TypeGuard`). `ProvenanceItem` carries only `page_no`/`bbox`/`charspan`;
+  `content_layer` lives on the `DocItem`. mypy strict needs imports from canonical submodules
+  (`docling_core.types.doc.items.text`, `.items.node`, `.items.table.table`).
+- docling reports synthetic hand-ruled PDFs fine, but its layout model **merges two-column pages
+  into one text block** — column-aware reading order would need a custom pass (deferred, edge 2.8).
+
+**Reference:** https://docling-project.github.io/docling/
+
 ### markdown-it-py: token stream, not HTML — M5a
 
 **What:** `markdown-it-py` is a CommonMark/GFM parser producing a flat `list[Token]` (a port of the

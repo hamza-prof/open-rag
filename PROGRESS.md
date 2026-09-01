@@ -5,7 +5,7 @@ Update this file in the same change as the implementation it describes.
 
 ## Status by Phase
 
-- Phase 1 — Production Ingestion Platform: **In progress** (M1–M5a done — 1A foundation complete; 1B sources underway)
+- Phase 1 — Production Ingestion Platform: **In progress** (M1–M5b done — 1A foundation complete; 1B underway: sources + markdown/PDF parsing)
 - Phase 2 — Evaluation Framework: Not started
 - Phase 3 — Agentic Ingestion: Not started
 - Phase 4 — Enterprise Features: Not started
@@ -18,6 +18,23 @@ Update this file in the same change as the implementation it describes.
 > - What was implemented
 > - Tests added (names / count)
 > - Verification result (pytest / lint / mypy status)
+
+### 2026-09-01 — M5b: Parser — PDF (Docling, Decision A1)
+- **What:** `parsers/pdf.py` `PDFParser` (docling-first, MIT-only per Decision A1) — `@register("parser","pdf")`
+  with lazy docling imports (module registers docling-free; `ImportError` with install hint on build),
+  `parser_version = docling:{ver}:O={ocr}:T={mode|off}`. `parse()` classifies docling failures into new
+  typed errors `parsers/errors.py` (`ParseError` → `CorruptDocumentError`/`PasswordProtectedError`/
+  `EmptyDocumentError`); `iterate_items()` → Elements with page_number/coordinates/reading_order_index/
+  content_layer; TableFormer tables → `TableData` (grid + merged-cell spans); scanned pages → RapidOCR.
+  `PdfParserConfig` extended (`table_structure`, `table_mode`). **Two docling-2.123 findings:** default
+  threaded backend intermittently loses pages + segfaults → parser pins `DoclingParseDocumentBackend`
+  (regression test added); 2.3 memory budget recalibrated 150→600MB marginal (evidence in phase docs).
+- **Tests added:** 34 — errors (4), fixtures sanity (5), PDF unit incl. edges 2.2/2.6/2.7/2.9/2.10/2.15
+  + 2.3 memory (slow) (16), contract subclass (3 via `sample_bytes` hook), builtin registration (4),
+  config (2). Checked-in fixtures + byte-stable generator `tests/fixtures/pdf/make_fixtures.py`.
+- **Verification:** `pytest -m "not slow"` 212 passed + 1 xfailed (2.8, documented) · `pytest -m contract`
+  42 passed · slow suite 2 passed · ruff/mypy clean · skeleton `.[dev]`-only venv: pdf tests skip. 1B gate
+  still open (M5c + M6).
 
 ### 2026-08-21 — M5a: Parser — Markdown (first parser, Decision B)
 - **What:** First real `Parser` plugin. `parsers/markdown.py` — `MarkdownParser` self-registered
@@ -92,12 +109,23 @@ Update this file in the same change as the implementation it describes.
 
 > Format: Bug → Root cause → Fix → Test that prevents regression
 
-(none yet)
+- 2026-09-01 — **docling's default threaded PDF backend intermittently loses pages (M5b).** Symptom:
+  `Page N failed to parse` on arbitrary pages of multi-page PDFs (6/7 runs), one segfault. Root cause:
+  docling 2.123.1's new default `ThreadedDoclingParseDocumentBackend` (native multi-threaded parser)
+  is nondeterministic on this box; single-threaded backends convert identical bytes 3/3 clean. Fix:
+  `PDFParser` pins `DoclingParseDocumentBackend`. Test: `test_pdf_multi_page_all_pages_convert`.
 
 ## Decision Log
 
 > Record non-obvious choices (library picks, interface shapes, config format, defaults).
 
+- 2026-09-01 — **M5b: docling `DoclingParseDocumentBackend` pinned; memory budget recalibrated to
+  600MB marginal.** Two deviations from the plan's written expectations, both evidence-backed: (1)
+  the threaded default backend (above) is avoided in favor of the single-threaded engine — still
+  Docling, still MIT-only (A1); (2) the 2.3 "<150MB" estimate was unmeetable (docling marginal peak
+  ~3.7-4 MB/page, no documented option reduces it) → calibrated to 600MB post-warm-up per plan
+  step 14's own "calibrate against real run, keep headroom" directive. Full evidence:
+  `docs/phase-1/progress.md` Issues log.
 - 2026-08-18 — **M4: typed `SourceError` for source enumeration/read failures.** The §9.1/§10.6
   safety invariant ("permission error raises, never silently truncates — indexer aborts, deletes
   nothing") gets a typed surface: `SourceError(Exception)` in `sources/_errors.py`, re-exported
