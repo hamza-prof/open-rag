@@ -71,6 +71,9 @@ class PDFParser(Parser):
     @staticmethod
     def _build_converter(cfg: PdfParserConfig) -> DocumentConverter:
         try:
+            from docling.backend.docling_parse_v4_backend import (
+                DoclingParseV4DocumentBackend,
+            )
             from docling.datamodel.base_models import InputFormat
             from docling.datamodel.pipeline_options import (
                 PdfPipelineOptions,
@@ -87,8 +90,18 @@ class PDFParser(Parser):
             do_table_structure=cfg.table_structure,
             table_structure_options=TableStructureOptions(mode=mode),
         )
+        # Pin the single-threaded docling-parse backend over docling 2.123's default
+        # ThreadedDoclingParseDocumentBackend: the threaded native parser intermittently
+        # fails to decode pages of multi-page PDFs ("Page N failed to parse") and can
+        # segfault — nondeterministic, so it would surface as spurious
+        # CorruptDocumentErrors and break the same-bytes/same-config contract.
         return DocumentConverter(
-            format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=options)}
+            format_options={
+                InputFormat.PDF: PdfFormatOption(
+                    pipeline_options=options,
+                    backend=DoclingParseV4DocumentBackend,
+                )
+            }
         )
 
     @property

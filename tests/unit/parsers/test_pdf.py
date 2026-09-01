@@ -161,3 +161,48 @@ def test_pdf_footnotes_preserved() -> None:
     pd = _parser().parse(_ref(raw), raw)
     joined = "\n".join(el.text for el in pd.elements)
     assert "The claim is trivially true." in joined
+
+
+# 2.15 — determinism: same bytes + same config → identical ParsedDocument JSON.
+def test_parser_deterministic() -> None:
+    from open_rag.core import ParsedDocument, to_json
+
+    parser = _parser()
+    raw = _bytes("hello.pdf")
+    a = to_json(parser.parse(_ref(raw), raw), ParsedDocument)
+    b = to_json(parser.parse(_ref(raw), raw), ParsedDocument)
+    assert a == b
+
+
+# Regression: docling 2.123's default ThreadedDoclingParseDocumentBackend (native
+# multi-threaded parser) intermittently fails to decode pages of multi-page PDFs
+# ("Page N failed to parse", occasionally segfaults), which would surface as a
+# spurious CorruptDocumentError and break determinism. The parser must pin the
+# single-threaded DoclingParseV4 backend so every page of a multi-page doc converts.
+def test_pdf_multi_page_all_pages_convert() -> None:
+    from tests.fixtures.pdf.make_fixtures import make_multi_page
+
+    raw = make_multi_page(10)
+    pd = _parser().parse(_ref(raw, path="/multi.pdf"), raw)
+    assert pd.is_complete is True
+    assert pd.metadata.get("num_pages") == 10
+    texts = " ".join(el.text for el in pd.elements)
+    assert "Page 1 line" in texts and "Page 10 line" in texts
+
+
+# 2.3 — large PDF must stay inside the memory budget (slow: converts 100 pages).
+@pytest.mark.slow
+def test_parser_large_pdf_memory() -> None:
+    import resource
+
+    from tests.fixtures.pdf.make_fixtures import make_multi_page
+
+    raw = make_multi_page(100)
+    parser = _parser()
+    before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    pd = parser.parse(_ref(raw, path="/large.pdf"), raw)
+    after = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    assert pd.is_complete is True
+    assert pd.metadata.get("num_pages") == 100
+    delta_kb = max(0, after - before)  # ru_maxrss is a high-water mark; only growth counts
+    assert delta_kb < 150 * 1024, f"peak RSS delta {delta_kb / 1024:.1f} MB exceeds 150 MB budget"
