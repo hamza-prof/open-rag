@@ -76,8 +76,6 @@ def test_pdf_parser_version_reflects_config() -> None:
     assert on != off
 
 
-
-
 # 2.2 — corrupt input → typed error, never partial silent output.
 def test_parser_corrupt_input_raises() -> None:
     from open_rag.parsers.errors import CorruptDocumentError
@@ -156,3 +154,10 @@ def test_pdf_multi_column() -> None:
     assert left < right, f"reading order reversed: {texts}"
 
 
+# 2.10 — footnote text must be preserved, not silently dropped.
+# (Form fields/AcroForm detection is deferred — see docs/phase-1/edge-cases.md.)
+def test_pdf_footnotes_preserved() -> None:
+    raw = _bytes("footnote.pdf")
+    pd = _parser().parse(_ref(raw), raw)
+    joined = "\n".join(el.text for el in pd.elements)
+    assert "The claim is trivially true." in joined
