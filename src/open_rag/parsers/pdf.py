@@ -48,7 +48,9 @@ def _docling_version() -> str:
     try:
         import docling
 
-        return docling.__version__
+        # str(): docling is untyped when installed without the [parsers] extra,
+        # so __version__ is Any under mypy (no-any-return under strict).
+        return str(docling.__version__)
     except ImportError as exc:  # pragma: no cover - exercised only without the extra
         raise ImportError(_MISSING) from exc
 
