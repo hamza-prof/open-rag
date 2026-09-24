@@ -136,3 +136,36 @@ def test_build_html_from_raw_config() -> None:
 
     assert isinstance(parser, html_mod.HTMLParser)
     assert parser.parser_version.startswith("trafilatura:")
+
+
+# M5c — DOCX registers docling-free (lazy python-docx import); building needs the extra.
+
+import open_rag.parsers.docx  # noqa: E402, F401  -- triggers @register on import
+from open_rag.config.models import DocxParserConfig  # noqa: E402
+from open_rag.parsers.docx import DocxParser  # noqa: E402
+
+
+def test_docx_registered_on_default_registry() -> None:
+    assert "docx" in default_registry.names("parser")
+
+
+def test_docx_exposes_config_model() -> None:
+    assert DocxParser.__config_model__ is DocxParserConfig
+
+
+def test_docx_module_imports_without_parsers_extra() -> None:
+    import importlib
+
+    import open_rag.parsers.docx as docx_mod
+
+    importlib.reload(docx_mod)
+    assert docx_mod.DocxParser.__config_model__ is DocxParserConfig
+
+
+def test_build_docx_from_raw_config() -> None:
+    pytest.importorskip("docx", reason="DocxParser needs the [parsers] extra")
+    parser = default_registry.build("parser", "docx", {"type": "docx"})
+    import open_rag.parsers.docx as docx_mod
+
+    assert isinstance(parser, docx_mod.DocxParser)
+    assert parser.parser_version.startswith("python-docx:")
