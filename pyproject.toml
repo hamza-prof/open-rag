@@ -100,10 +100,10 @@ python_version = "3.11"
 strict = true
 packages = ["open_rag"]
 
-# [parsers]-extra modules (docling) are optional at runtime and absent in CI, which
-# installs [dev] only; the TYPE_CHECKING imports in parsers/pdf.py are typing-only.
+# [parsers]-extra modules are optional at runtime and absent in CI, which installs
+# [dev] only; the third-party imports in parsers/{pdf,txt,html,docx}.py are all lazy.
 [[tool.mypy.overrides]]
-module = ["docling.*", "docling_core.*"]
+module = ["docling.*", "docling_core.*", "charset_normalizer.*", "bs4.*", "docx.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

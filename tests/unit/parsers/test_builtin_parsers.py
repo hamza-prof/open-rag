@@ -103,3 +103,36 @@ def test_build_txt_from_raw_config() -> None:
 
     assert isinstance(parser, txt_mod.TxtParser)
     assert parser.parser_version.startswith("charset-normalizer:")
+
+
+# M5c — HTML registers docling-free (lazy trafilatura/bs4 imports); building needs the extra.
+
+import open_rag.parsers.html  # noqa: E402, F401  -- triggers @register on import
+from open_rag.config.models import HtmlParserConfig  # noqa: E402
+from open_rag.parsers.html import HTMLParser  # noqa: E402
+
+
+def test_html_registered_on_default_registry() -> None:
+    assert "html" in default_registry.names("parser")
+
+
+def test_html_exposes_config_model() -> None:
+    assert HTMLParser.__config_model__ is HtmlParserConfig
+
+
+def test_html_module_imports_without_parsers_extra() -> None:
+    import importlib
+
+    import open_rag.parsers.html as html_mod
+
+    importlib.reload(html_mod)
+    assert html_mod.HTMLParser.__config_model__ is HtmlParserConfig
+
+
+def test_build_html_from_raw_config() -> None:
+    pytest.importorskip("trafilatura", reason="HTMLParser needs the [parsers] extra")
+    parser = default_registry.build("parser", "html", {"type": "html"})
+    import open_rag.parsers.html as html_mod
+
+    assert isinstance(parser, html_mod.HTMLParser)
+    assert parser.parser_version.startswith("trafilatura:")
