@@ -31,7 +31,7 @@ Legend: M-id = milestone (see `progress.md`); Interface = the contract the test 
 
 | # | Edge case | Expected behavior | Test | Status |
 |---|---|---|---|---|
-| 2.1 | Empty file | `ParsedDocument` with zero elements (not an error) | `test_parser_empty_file` | passing (M5a) |
+| 2.1 | Empty file | `ParsedDocument` with zero elements (not an error) | `test_parser_empty_file` | passing (M5a; M5c: html/txt whitespace-only → valid empty doc — `test_empty_html_is_valid_empty_document`, `test_whitespace_only_is_valid_empty_document`) |
 | 2.2 | Malformed/corrupt input | raises a typed `ParseError`, no partial silent output | `test_parser_corrupt_input_raises` | passing (M5b: `CorruptDocumentError`; M5a markdown unchanged — 2.1 stays valid) |
 | 2.3 | Huge file (streaming + memory) | bounded peak memory (<150MB for large PDF) | `test_parser_large_pdf_memory` | passing (M5b, budget recalibrated 600MB marginal — see progress.md Issues) |
 | 2.4 | Binary blob mislabeled as text | detected + raised, not decoded as garbage | `test_parser_binary_as_text_raises` | passing for PDF (M5b) + HTML/DOCX/TXT (M5c: NUL sniff / `BadZipFile` → `CorruptDocumentError`); tests `test_binary_blob_raises_corrupt` (encoding/html/txt) + `test_garbage_bytes_raise_corrupt`/`test_zip_but_not_docx_raises_corrupt` (docx) |
@@ -74,7 +74,12 @@ Legend: M-id = milestone (see `progress.md`); Interface = the contract the test 
 - **HTML hybrid (user-approved deviation):** trafilatura metadata + bs4/lxml structural walk —
   trafilatura-only flattens headings/tables into plain text.
 - **DOCX synthetic pages:** `page_number` increments at explicit `w:br[@w:type="page"]` only;
-  python-docx cannot see Word's rendered pagination — approximate by construction.
+  python-docx cannot see Word's rendered pagination — approximate by construction. Page breaks
+  inside table cells are not counted (body paragraphs only — reviewed limitation, accepted).
+- **HTML pruning vs headings (review fix, 2026-09-02):** boilerplate containers that contain real
+  headings (e.g. `<header><h1>`) are unwrapped, not decomposed — `<header>` wrapping the article's
+  `<h1>` is a common pattern; pruning must not delete the main heading. Deeply nested HTML
+  (recursion-limit) is mapped to `CorruptDocumentError`, never an escaping `RecursionError`.
 
 ## 3. MetadataExtractor (M6) — `MetadataExtractor` contract
 
