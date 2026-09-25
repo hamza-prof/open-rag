@@ -490,7 +490,7 @@ suite; permission errors raise rather than truncate.
 
 **Files:** `src/open_rag/parsers/{html,docx,txt}.py`, `tests/unit/parsers/test_{html,docx,txt}.py`
 
-**Interfaces:** Consumes `Parser`. Produces `HTMLParser` (trafilatura `bare_extraction` → `as_dict()`), `DocxParser` (python-docx `iter_inner_content` preserving order + heading styles + `rendered_page_breaks` for pages), `TxtParser` (charset-normalizer `from_bytes().best().encoding`).
+**Interfaces:** Consumes `Parser`. Produces `HTMLParser` (hybrid: trafilatura `bare_extraction(with_metadata=True)` for metadata + bs4/lxml structural walk with heading stack and boilerplate pruning — user-approved deviation from trafilatura-only, which flattens structure), `DocxParser` (python-docx `iter_inner_content()` + `Heading N` styles + synthetic `page_number` at explicit `w:br[@w:type="page"]`), `TxtParser` (shared `parsers/_encoding.py` charset-normalizer decode; blank-line paragraph elements). Shared: `parsers/_encoding.py` (`decode_bytes`).
 
 **Tests:** each passes `Parser` contract suite + format edge cases (2.4 binary-as-text, 2.5 non-UTF-8/BOM/CJK/RTL, 2.14 unicode).
 

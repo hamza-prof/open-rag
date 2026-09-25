@@ -5,7 +5,7 @@ Update this file in the same change as the implementation it describes.
 
 ## Status by Phase
 
-- Phase 1 — Production Ingestion Platform: **In progress** (M1–M5b done — 1A foundation complete; 1B underway: sources + markdown/PDF parsing)
+- Phase 1 — Production Ingestion Platform: **In progress** (M1–M5c done — 1A foundation complete; 1B underway: sources + all five parsers done, M6 metadata remaining)
 - Phase 2 — Evaluation Framework: Not started
 - Phase 3 — Agentic Ingestion: Not started
 - Phase 4 — Enterprise Features: Not started
@@ -18,6 +18,23 @@ Update this file in the same change as the implementation it describes.
 > - What was implemented
 > - Tests added (names / count)
 > - Verification result (pytest / lint / mypy status)
+
+### 2026-09-02 — M5c: Parsers — HTML, DOCX, TXT
+- **What:** The three remaining built-in parsers, M5b-pattern (lazy imports, skeleton-safe
+  registration). Shared `parsers/_encoding.py` `decode_bytes` (charset-normalizer; NUL sniff →
+  `CorruptDocumentError` with UTF-16/32-BOM exemption since those codecs contain NULs; BOM strip;
+  no confident match → corrupt, never mojibake). `TxtParser` — blank-line paragraph elements with
+  1-indexed line ranges. `HTMLParser` — **user-approved hybrid**: trafilatura
+  `bare_extraction(with_metadata=True)` metadata + bs4/lxml structural walk (heading stack,
+  boilerplate pruning + `main`/`article` root, tables → `TableData`). `DocxParser` — python-docx
+  `iter_inner_content()` order, `Heading N` styles → heading stack, tables → `TableData`,
+  synthetic `page_number` at explicit page breaks; corrupt/empty binary asymmetry per design.
+- **Tests added:** 102 — test_encoding.py (9), test_txt.py (10), test_html.py (14), test_docx.py
+  (12), contract suites ×3 (9), builtin registration +12.
+- **Verification:** full `pytest` green (incl. 51 contract); ruff/format/mypy clean; dev-only
+  `.[dev]` venv: parser tests skip, registration tests pass, mypy clean. 1B gate: M6 remains.
+  Findings logged: charset-normalizer `str(match)` API, UTF-16-BOM/NUL conflict, short-phrase
+  coherence threshold, trafilatura `None`-metadata + `Document | dict` typing.
 
 ### 2026-09-01 — M5b: Parser — PDF (Docling, Decision A1)
 - **What:** `parsers/pdf.py` `PDFParser` (docling-first, MIT-only per Decision A1) — `@register("parser","pdf")`
@@ -109,6 +126,12 @@ Update this file in the same change as the implementation it describes.
 
 > Format: Bug → Root cause → Fix → Test that prevents regression
 
+- 2026-09-02 — **M5c: UTF-16/32 BOM text refused as binary.** Symptom: a valid UTF-16 document
+  raised `CorruptDocumentError` ("binary data, not text"). Root cause: UTF-16/32 codecs encode
+  most characters with NUL bytes, which the plan's NUL binary-sniff (edge 2.4) flags before
+  charset detection ever runs. Fix: BOM-prefixed input (`FF FE`/`FE FF`/UTF-32 BOMs) skips the
+  sniff. Test: `test_utf16_detected_and_bom_consumed`.
+
 - 2026-09-01 — **docling's default threaded PDF backend intermittently loses pages (M5b).** Symptom:
   `Page N failed to parse` on arbitrary pages of multi-page PDFs (6/7 runs), one segfault. Root cause:
   docling 2.123.1's new default `ThreadedDoclingParseDocumentBackend` (native multi-threaded parser)
@@ -119,6 +142,17 @@ Update this file in the same change as the implementation it describes.
 
 > Record non-obvious choices (library picks, interface shapes, config format, defaults).
 
+- 2026-09-02 — **M5c: hybrid HTML parser (trafilatura + bs4).** Deviation from plan.md's
+  trafilatura-only sketch (which flattens headings/tables into plain text): trafilatura supplies
+  metadata, bs4/lxml walks the pruned DOM for structure so M7's SectionChunker gets real headings.
+  User-approved in the M5c design review.
+- 2026-09-02 — **M5c: DOCX page numbers are synthetic.** python-docx cannot see Word's rendered
+  pagination; `page_number` increments only at explicit `w:br[@w:type="page"]` breaks — approximate
+  by construction, best-effort metadata only.
+- 2026-09-02 — **M5c: encoding-detection ambiguity accepted.** charset-normalizer needs realistic
+  text length for coherent scoring (short phrases can match an unrelated codec, e.g. cp1006);
+  latin-1-family ambiguity at sentence length is inherent. Never decode to mojibake: no confident
+  match → `CorruptDocumentError`. Documented in `parsers/_encoding.py` + edge-cases.md.
 - 2026-09-01 — **M5b: docling `DoclingParseDocumentBackend` pinned; memory budget recalibrated to
   600MB marginal.** Two deviations from the plan's written expectations, both evidence-backed: (1)
   the threaded default backend (above) is avoided in favor of the single-threaded engine — still

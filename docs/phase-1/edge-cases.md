@@ -34,8 +34,8 @@ Legend: M-id = milestone (see `progress.md`); Interface = the contract the test 
 | 2.1 | Empty file | `ParsedDocument` with zero elements (not an error) | `test_parser_empty_file` | passing (M5a) |
 | 2.2 | Malformed/corrupt input | raises a typed `ParseError`, no partial silent output | `test_parser_corrupt_input_raises` | passing (M5b: `CorruptDocumentError`; M5a markdown unchanged — 2.1 stays valid) |
 | 2.3 | Huge file (streaming + memory) | bounded peak memory (<150MB for large PDF) | `test_parser_large_pdf_memory` | passing (M5b, budget recalibrated 600MB marginal — see progress.md Issues) |
-| 2.4 | Binary blob mislabeled as text | detected + raised, not decoded as garbage | `test_parser_binary_as_text_raises` | passing for PDF (M5b: garbage → `CorruptDocumentError`); text-parser variant planned (M5c) |
-| 2.5 | Non-UTF-8 / BOM / CJK / RTL | encoding detected (chardet/charset-normalizer); text preserved | `test_parser_non_utf8_encoding` | planned (RTL text extraction deferred — see notes below) |
+| 2.4 | Binary blob mislabeled as text | detected + raised, not decoded as garbage | `test_parser_binary_as_text_raises` | passing for PDF (M5b) + HTML/DOCX/TXT (M5c: NUL sniff / `BadZipFile` → `CorruptDocumentError`); tests `test_binary_blob_raises_corrupt` (encoding/html/txt) + `test_garbage_bytes_raise_corrupt`/`test_zip_but_not_docx_raises_corrupt` (docx) |
+| 2.5 | Non-UTF-8 / BOM / CJK / RTL | encoding detected (chardet/charset-normalizer); text preserved | `test_parser_non_utf8_encoding` | passing (M5c: charset-normalizer via `parsers/_encoding.py`; latin-1/cp1250 ambiguity accepted — see notes). RTL text extraction deferred (see notes below) |
 | 2.6 | Password-protected PDF | typed `ParseError` (not a hang/crash) | `test_pdf_password_protected` | passing (M5b: `PasswordProtectedError` via `/Encrypt` sniff) |
 | 2.7 | Scanned PDF (image-only) | OCR path via Docling produces text (or flagged unsupported) | `test_pdf_scanned_ocr` | passing (M5b: RapidOCR, `slow`-marked) |
 | 2.8 | Multi-column layout | reading order preserved (Docling) | `test_pdf_multi_column` | xfail (M5b: docling layout model merges synthetic 2-col page; custom column detection deferred) |
@@ -44,8 +44,8 @@ Legend: M-id = milestone (see `progress.md`); Interface = the contract the test 
 | 2.11 | No headings (flat doc) | empty heading hierarchy, not an error | `test_md_no_headings` | passing (M5a) |
 | 2.12 | Frontmatter only (no body) | metadata captured, zero elements | `test_md_frontmatter_only` | passing (M5a) |
 | 2.13 | Code blocks / inline code | preserved verbatim in element text | `test_md_code_blocks` | passing (M5a) |
-| 2.14 | Unicode/emoji in text | preserved exactly | `test_parser_unicode_emoji` + `test_parser_strips_bom` | passing (M5a) |
-| 2.15 | Determinism | same input + same `parser_version` → identical elements + order | `test_parser_deterministic` | passing (M5a; M5b: double-parse `to_json` equality) |
+| 2.14 | Unicode/emoji in text | preserved exactly | `test_parser_unicode_emoji` + `test_parser_strips_bom` | passing (M5a/M5b; M5c: html/txt/docx unicode+emoji+CJK+RTL preserved — `test_unicode_emoji_cjk_preserved`, `test_unicode_emoji_cjk_rtl_preserved`) |
+| 2.15 | Determinism | same input + same `parser_version` → identical elements + order | `test_parser_deterministic` | passing (M5a; M5b: double-parse `to_json` equality; M5c: html/txt/docx inherit the double-parse contract via their `ParserContract` suites) |
 
 **M5b notes (2026-09-01):**
 - **2.8 xfail (strict=False):** docling's layout model merges the synthetic two-column fixture page
@@ -56,12 +56,25 @@ Legend: M-id = milestone (see `progress.md`); Interface = the contract the test 
   (contradicts Decision A1's MIT-only licensing); docling's own error surface is typed-mapped.
 - **AcroForm detection (2.10 second half):** deferred — form fields are rare in corpus documents;
   footnote preservation is covered.
-- **RTL text (2.5 partial):** deferred with M5c's text-parser encoding work.
+- **RTL text (2.5 partial):** RTL text is now *preserved exactly* through the M5c decode path
+  (2.5 passing); RTL-aware *extraction* (base direction detection, bidi handling) remains deferred.
 - **2.3 budget recalibration:** the plan's <150MB estimate was unmeetable with docling 2.123.1
   (measured marginal peak ~3.7-4 MB/page; no documented option reduces it). Recalibrated to 600MB
   marginal post-warm-up per plan step 14 ("calibrate against real run, keep headroom") — full
   evidence in progress.md Issues log. Also: docling's default threaded backend was found flaky
   (page loss + segfault) → parser pins `DoclingParseDocumentBackend`.
+
+**M5c notes (2026-09-02):**
+- **2.5 latin-1-family ambiguity:** charset-normalizer's coherence scoring needs realistic text
+  length — a short phrase can match an unrelated encoding (e.g. cp1006, mojibake); at sentence
+  length it answers cp1250/cp1252/latin-1 with identical `é` mapping. Accepted as inherent to
+  detection; documented in `parsers/_encoding.py`.
+- **2.4 vs 2.5 conflict (UTF-16/32 BOM text):** UTF-16/32 text contains NUL bytes, so the NUL
+  binary-sniff would refuse it — BOM-prefixed input skips the sniff and goes straight to detection.
+- **HTML hybrid (user-approved deviation):** trafilatura metadata + bs4/lxml structural walk —
+  trafilatura-only flattens headings/tables into plain text.
+- **DOCX synthetic pages:** `page_number` increments at explicit `w:br[@w:type="page"]` only;
+  python-docx cannot see Word's rendered pagination — approximate by construction.
 
 ## 3. MetadataExtractor (M6) — `MetadataExtractor` contract
 

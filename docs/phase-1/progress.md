@@ -14,9 +14,9 @@ the issues faced *in this phase*.
 
 ## Phase-level status
 
-- **Phase 1 overall:** in progress (M1–M5a done — 1A foundation complete; 1B sources underway)
+- **Phase 1 overall:** in progress (M1–M5b done — 1A foundation complete; 1B underway)
 - **Phase 1A — Foundation & skeleton:** **done** (exit gate: `Fake*` impls pass every contract suite; empty pipeline assembles from config) — M1/M2/M3 complete
-- **Phase 1B — Sources & parsing:** in progress (M4 DocumentSource + M5a Markdown + M5b PDF parsers done; M5c parsers + M6 metadata remaining) — exit gate: any source doc parses through any parser; permission errors raise
+- **Phase 1B — Sources & parsing:** in progress (M4 DocumentSource + M5a Markdown + M5b PDF + M5c HTML/DOCX/TXT parsers done; M6 metadata remaining) — exit gate: any source doc parses through any parser; permission errors raise
 - **Phase 1C — Chunking & embedding:** not started (exit gate: Ollama + OpenAI pass the *same* Embedder contract suite; swap = zero code changes)
 - **Phase 1D — Vector store & incremental indexing:** not started (exit gate: re-ingest unchanged = zero embed calls / zero writes; crash leaves reconcilable state)
 - **Phase 1E — Orchestration, delivery & operability:** not started (exit gate: `docker compose up` → upload → ingest → re-trigger = no-op, observable in Logfire)
@@ -33,7 +33,7 @@ the issues faced *in this phase*.
 | M4 | DocumentSource: local folder + upload | 1B | done | contract + edge-case tests pass | 2026-08-18; see Implementation log |
 | M5a | Parser: Markdown | 1B | done | contract + edge-case tests pass; deterministic | 2026-08-21; first parser (Decision B); see Implementation log |
 | M5b | Parser: PDF (Docling, A1) | 1B | done | contract + edge-case tests pass; deterministic; memory budget calibrated (600MB marginal, see log) | 2026-09-01; Decision A = A1; docling threaded-backend bug found + pinned around; see Implementation log |
-| M5c | Parsers: HTML, DOCX, TXT | 1B | not started | each passes Parser contract suite + format edge cases | |
+| M5c | Parsers: HTML, DOCX, TXT | 1B | done | each passes Parser contract suite + format edge cases | 2026-09-02; hybrid HTML (trafilatura+bs4), synthetic DOCX pages, shared decode helper; see Implementation log |
 | M6 | MetadataExtractor | 1B | not started | contract + edge-case tests; idempotent | |
 | M7 | Chunkers | 1C | not started | stable chunk IDs across re-runs; deterministic | |
 | M8 | Embedder: Ollama + OpenAI | 1C | not started | both pass the *same* contract suite; Ollama deterministic | Proves plugin portability |
@@ -52,6 +52,40 @@ Legend legend for "Exit gate met?" column will be filled per milestone as work l
 ## Implementation log (Phase 1)
 
 > Newest on top. Format: `### YYYY-MM-DD — <milestone>` then What / Tests added / Verification.
+
+### 2026-09-02 — M5c: Parsers — HTML, DOCX, TXT
+- **What:** The three remaining built-in `Parser` plugins, all following the M5b pattern (lazy
+  third-party imports; module + `@register` load in the skeleton `.[dev]` install):
+  `parsers/_encoding.py` — shared `decode_bytes` (charset-normalizer `from_bytes().best()` →
+  `str(match)`; NUL-byte binary sniff → `CorruptDocumentError`; UTF-16/32-BOM input skips the sniff
+  since those codecs legitimately contain NULs; UTF-8 BOM stripped; no confident match →
+  `CorruptDocumentError`, never mojibake); `parsers/txt.py` — `TxtParser` (blank-line paragraph
+  elements with 1-indexed `line_start`/`line_end`, CRLF normalized, empty/whitespace input = valid
+  empty document); `parsers/html.py` — `HTMLParser` (user-approved **hybrid**: trafilatura
+  `bare_extraction(with_metadata=True)` for title/author/sitename/language/date metadata — `None`
+  return is a valid no-metadata case — + bs4/lxml structural walk with heading stack
+  (`heading_path`/`section`/`parent_id`), `main`/`article` content-root preference and boilerplate
+  decomposition when `include_boilerplate=False`, tables → `TableData` with caption, `pre` → code
+  verbatim, lists → newline-joined); `parsers/docx.py` — `DocxParser` (`iter_inner_content()`
+  document-order walk, `Heading N` styles → heading stack, tables → `TableData` unless
+  `include_tables=False`, synthetic `page_number` incremented at explicit `w:br[@w:type="page"]`,
+  not-a-zip/OPC → `CorruptDocumentError`, valid-but-contentless → `EmptyDocumentError`).
+  mypy overrides extended for charset_normalizer/trafilatura/bs4/docx.
+- **Tests added:** 102 new — `tests/unit/parsers/test_encoding.py` (9), `test_txt.py` (10),
+  `test_html.py` (14), `test_docx.py` (12), contract suites for txt/html/docx (3 each),
+  builtin registration tests (+4 per parser), plus pre-existing suites re-run green.
+- **Verification:** new-file runs 9/25/34/34 + 56 combined passed · `pytest -m "not slow"` full
+  suite green · `pytest -m contract` 51 passed · ruff/format/mypy clean · dev-only `.[dev]` venv:
+  parser tests skip, registration tests pass, mypy clean (see PROGRESS.md for the full log).
+- **Issues faced:** (1) charset-normalizer's `CharsetMatch` decoded string is `str(match)` —
+  `match.output(encoding)` re-encodes to bytes; (2) UTF-16 BOM text contains NULs — conflicts with
+  the NUL binary sniff, resolved by exempting BOM-prefixed input; (3) short latin-1 phrases fall
+  below charset-normalizer's coherence threshold (cp1006 → mojibake) — realistic-length samples
+  detect cp1250 with `é` correct; (4) trafilatura's `bare_extraction` returns `None` for too-thin
+  HTML (metadata = `{}`, not an error) and is typed `Document | dict` — narrowed via `getattr`.
+- **Decisions:** hybrid HTML (deviation from plan.md's trafilatura-only, which flattens structure);
+  synthetic DOCX pages (python-docx cannot see rendered pagination — approximate by construction);
+  TXT paragraph elements; empty-input asymmetry (html/txt → valid empty, docx → `EmptyDocumentError`).
 
 ### 2026-08-18 — M4: DocumentSource — local folder + upload
 - **What:** Turned the M3 `DocumentSource` surface into two working plugins — **first milestone of
