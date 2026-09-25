@@ -86,16 +86,27 @@ class HTMLParser(Parser):
 
     def parse(self, ref: DocumentRef, raw: bytes) -> ParsedDocument:
         from open_rag.parsers._encoding import decode_bytes
+        from open_rag.parsers.errors import CorruptDocumentError
 
         html = decode_bytes(raw, ref.path)
         soup = self._soup(html)
         if not self._cfg.include_boilerplate:
             for tag in soup.find_all(_PRUNE_TAGS):
-                tag.decompose()
+                if tag.find(_HEADING_TAGS) is not None:
+                    # Real headings live here (e.g. <header><h1>…): unwrap instead
+                    # of decomposing so the document's heading structure survives.
+                    tag.unwrap()
+                else:
+                    tag.decompose()
         root = self._content_root(soup)
         elements: list[Element] = []
         toc: list[dict[str, Any]] = []
-        _walk(root, ref.path, [], elements, toc)
+        try:
+            _walk(root, ref.path, [], elements, toc)
+        except RecursionError as exc:
+            raise CorruptDocumentError(
+                f"{ref.path}: HTML nesting exceeds structure limits"
+            ) from exc
         return ParsedDocument(
             doc_id=ref.doc_id,
             source=ref.path,

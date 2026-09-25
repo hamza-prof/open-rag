@@ -107,6 +107,37 @@ def test_main_article_root_preferred() -> None:
     assert "in article" in texts and "outside article" not in texts
 
 
+def test_header_wrapped_heading_survives_pruning() -> None:
+    # <header> wrapping the article's <h1> is a common real-world pattern:
+    # pruning must not delete the document's main heading (review finding #1).
+    html = b"""<html><body><article>
+    <header><h1>Real Title</h1><p>byline</p></header>
+    <p>body text</p></article></body></html>"""
+    pd = _parser().parse(_ref(), html)
+    headings = [e.text for e in pd.elements if e.kind == "heading"]
+    assert headings == ["Real Title"]
+    assert pd.toc == [{"level": 1, "text": "Real Title"}]
+    assert "body text" in " ".join(e.text for e in pd.elements)
+
+
+def test_boilerplate_without_headings_still_pruned() -> None:
+    html = b"<html><body><header><p>nav junk</p></header><p>body text</p></body></html>"
+    pd = _parser().parse(_ref(), html)
+    texts = " ".join(e.text for e in pd.elements)
+    assert "nav junk" not in texts and "body text" in texts
+
+
+def test_deeply_nested_html_raises_typed_error() -> None:
+    # 4000 nested <div>s blow the interpreter recursion limit in _walk; the
+    # error must be typed, not an escaping RecursionError (review finding #2).
+    depth = 4000
+    html = (
+        "<html><body>" + "<div>" * depth + "<p>deep</p>" + "</div>" * depth + "</body></html>"
+    ).encode()
+    with pytest.raises(CorruptDocumentError):
+        _parser().parse(_ref(), html)
+
+
 def test_empty_html_is_valid_empty_document() -> None:
     pd = _parser().parse(_ref(), b"<html><body></body></html>")
     assert pd.is_complete is True
