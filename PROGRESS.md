@@ -122,9 +122,17 @@ Update this file in the same change as the implementation it describes.
   `mypy src/open_rag` clean (16 files) · `docker compose up -d qdrant` → container `healthy`, HTTP 6333 +
   gRPC 6334 responding, Qdrant v1.16.2. All M1 exit-gate items met.
 
-## Bugs & Fixes
-
 > Format: Bug → Root cause → Fix → Test that prevents regression
+
+- 2026-09-02 — **M5c (review): `<header>` pruning deleted the article's real `<h1>`.** Symptom: an
+  article whose title sits in `<header><h1>` parsed with no heading at all (flat document, empty
+  TOC). Root cause: `_PRUNE_TAGS` decomposed `<header>` wholesale before the walk. Fix: pruned
+  containers that contain heading tags are unwrapped instead of decomposed. Test:
+  `test_header_wrapped_heading_survives_pruning`.
+- 2026-09-02 — **M5c (review): deeply nested HTML escaped as untyped `RecursionError`.** Symptom:
+  ~4000 nested `<div>`s aborted `parse()` with a raw `RecursionError` — which (with no per-doc
+  handler until M11) would abort a whole ingestion run. Fix: `_walk` wrapped; `RecursionError` maps
+  to typed `CorruptDocumentError`. Test: `test_deeply_nested_html_raises_typed_error`.
 
 - 2026-09-02 — **M5c: UTF-16/32 BOM text refused as binary.** Symptom: a valid UTF-16 document
   raised `CorruptDocumentError` ("binary data, not text"). Root cause: UTF-16/32 codecs encode

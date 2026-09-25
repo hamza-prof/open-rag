@@ -71,12 +71,20 @@ Legend legend for "Exit gate met?" column will be filled per milestone as work l
   `include_tables=False`, synthetic `page_number` incremented at explicit `w:br[@w:type="page"]`,
   not-a-zip/OPC → `CorruptDocumentError`, valid-but-contentless → `EmptyDocumentError`).
   mypy overrides extended for charset_normalizer/trafilatura/bs4/docx.
-- **Tests added:** 102 new — `tests/unit/parsers/test_encoding.py` (9), `test_txt.py` (10),
-  `test_html.py` (14), `test_docx.py` (12), contract suites for txt/html/docx (3 each),
-  builtin registration tests (+4 per parser), plus pre-existing suites re-run green.
-- **Verification:** new-file runs 9/25/34/34 + 56 combined passed · `pytest -m "not slow"` full
-  suite green · `pytest -m contract` 51 passed · ruff/format/mypy clean · dev-only `.[dev]` venv:
-  parser tests skip, registration tests pass, mypy clean (see PROGRESS.md for the full log).
+- **Tests added:** 105 new — `tests/unit/parsers/test_encoding.py` (9), `test_txt.py` (10),
+  `test_html.py` (17 incl. 2 review-fix tests), `test_docx.py` (12), contract suites for
+  txt/html/docx (3 each), builtin registration tests (+4 per parser), plus pre-existing suites
+  re-run green.
+- **Verification:** new-file runs 9/25/34/34 + 56 combined passed · full suite 283 passed + 1
+  pre-existing xfail · ruff/format/mypy clean · skeleton rule proven two ways: meta-path blocker
+  hiding all five optional libs in the main venv → registration/module-import tests pass (73) +
+  parser tests skip (13), 0 failures (dev-only venv CI-sim was blocked by a WSL2 network stall —
+  uv and pip both die on files.pythonhosted.org keep-alives; curl-fetched-wheel venv run is a
+  belt-and-braces follow-up, recorded in the SDD ledger).
+- **Final review (fresh reviewer):** 0 Critical, 2 Important (both fixed same-day, TDD:
+  header-wrapped headings now survive pruning; deep-nest `RecursionError` → typed
+  `CorruptDocumentError`; commit 4a81ff4), 5 Minor (2 addressed in docs — registry 2.1 note,
+  table-cell page-break caveat; 3 deferred, see PROGRESS.md / SDD ledger).
 - **Issues faced:** (1) charset-normalizer's `CharsetMatch` decoded string is `str(match)` —
   `match.output(encoding)` re-encodes to bytes; (2) UTF-16 BOM text contains NULs — conflicts with
   the NUL binary sniff, resolved by exempting BOM-prefixed input; (3) short latin-1 phrases fall
