@@ -5,7 +5,6 @@ from __future__ import annotations
 import io
 import zipfile
 from io import BytesIO
-from typing import TYPE_CHECKING
 
 import pytest
 
@@ -17,9 +16,6 @@ from open_rag.config.models import DocxParserConfig  # noqa: E402
 from open_rag.core import DocumentRef  # noqa: E402
 from open_rag.parsers.docx import DocxParser  # noqa: E402
 from open_rag.parsers.errors import CorruptDocumentError, EmptyDocumentError  # noqa: E402
-
-if TYPE_CHECKING:
-    pass
 
 
 def _ref() -> DocumentRef:
