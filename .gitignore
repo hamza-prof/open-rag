@@ -35,3 +35,8 @@ data/
 .logfire/
 # Git worktrees (skill-driven isolation)
 .worktrees/
+
+# Docs stay local-only — never commit/push docs/ or any .md except README.md
+docs/
+*.md
+!README.md
