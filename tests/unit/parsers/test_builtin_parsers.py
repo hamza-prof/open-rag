@@ -9,11 +9,23 @@ dict, and ``parser_version`` is the stable string stamped into every ``ParsedDoc
 
 from __future__ import annotations
 
+import open_rag.parsers.docx  # noqa: F401  -- triggers @register on import (no heavy deps)
+import open_rag.parsers.html  # noqa: F401  -- triggers @register on import (no heavy deps)
 import open_rag.parsers.markdown  # noqa: F401  -- triggers @register on import
 import open_rag.parsers.pdf  # noqa: F401  -- triggers @register on import (docling-free module)
-from open_rag.config.models import MarkdownParserConfig, PdfParserConfig
+import open_rag.parsers.txt  # noqa: F401  -- triggers @register on import (no heavy deps)
+from open_rag.config.models import (
+    DocxParserConfig,
+    HtmlParserConfig,
+    MarkdownParserConfig,
+    PdfParserConfig,
+    TxtParserConfig,
+)
+from open_rag.parsers.docx import DocxParser
+from open_rag.parsers.html import HTMLParser
 from open_rag.parsers.markdown import MarkdownParser
 from open_rag.parsers.pdf import PDFParser
+from open_rag.parsers.txt import TxtParser
 from open_rag.registry.registry import default_registry
 
 
@@ -70,3 +82,99 @@ def test_build_pdf_from_raw_config() -> None:
 
     assert isinstance(parser, pdf_mod.PDFParser)
     assert parser.parser_version.startswith("docling:")
+
+
+# M5c — TXT/HTML/DOCX register lib-free (lazy imports); building needs the [parsers] extra.
+
+
+def test_txt_registered_on_default_registry() -> None:
+    assert "txt" in default_registry.names("parser")
+
+
+def test_txt_exposes_config_model() -> None:
+    assert TxtParser.__config_model__ is TxtParserConfig
+
+
+def test_txt_module_imports_without_parsers_extra() -> None:
+    """Importing the module (and thus @register) must not require the [parsers] extra."""
+    import importlib
+
+    import open_rag.parsers.txt as txt_mod
+
+    importlib.reload(txt_mod)  # re-executes module top level incl. @register
+    assert txt_mod.TxtParser.__config_model__ is TxtParserConfig
+
+
+def test_build_txt_from_raw_config() -> None:
+    import pytest
+
+    pytest.importorskip("charset_normalizer", reason="TxtParser needs the [parsers] extra")
+    parser = default_registry.build("parser", "txt", {"type": "txt"})
+    # Resolve through the module: the reload test above re-executes the module and
+    # re-registers a fresh class object, so the file-level name can be stale.
+    import open_rag.parsers.txt as txt_mod
+
+    assert isinstance(parser, txt_mod.TxtParser)
+    assert parser.parser_version.startswith("charset-normalizer:")
+
+
+def test_html_registered_on_default_registry() -> None:
+    assert "html" in default_registry.names("parser")
+
+
+def test_html_exposes_config_model() -> None:
+    assert HTMLParser.__config_model__ is HtmlParserConfig
+
+
+def test_html_module_imports_without_parsers_extra() -> None:
+    """Importing the module (and thus @register) must not require the [parsers] extra."""
+    import importlib
+
+    import open_rag.parsers.html as html_mod
+
+    importlib.reload(html_mod)  # re-executes module top level incl. @register
+    assert html_mod.HTMLParser.__config_model__ is HtmlParserConfig
+
+
+def test_build_html_from_raw_config() -> None:
+    import pytest
+
+    pytest.importorskip("trafilatura", reason="HTMLParser needs the [parsers] extra")
+    parser = default_registry.build("parser", "html", {"type": "html"})
+    # Resolve through the module: the reload test above re-executes the module and
+    # re-registers a fresh class object, so the file-level name can be stale.
+    import open_rag.parsers.html as html_mod
+
+    assert isinstance(parser, html_mod.HTMLParser)
+    assert parser.parser_version.startswith("trafilatura:")
+
+
+def test_docx_registered_on_default_registry() -> None:
+    assert "docx" in default_registry.names("parser")
+
+
+def test_docx_exposes_config_model() -> None:
+    assert DocxParser.__config_model__ is DocxParserConfig
+
+
+def test_docx_module_imports_without_parsers_extra() -> None:
+    """Importing the module (and thus @register) must not require the [parsers] extra."""
+    import importlib
+
+    import open_rag.parsers.docx as docx_mod
+
+    importlib.reload(docx_mod)  # re-executes module top level incl. @register
+    assert docx_mod.DocxParser.__config_model__ is DocxParserConfig
+
+
+def test_build_docx_from_raw_config() -> None:
+    import pytest
+
+    pytest.importorskip("docx", reason="DocxParser needs the [parsers] extra")
+    parser = default_registry.build("parser", "docx", {"type": "docx"})
+    # Resolve through the module: the reload test above re-executes the module and
+    # re-registers a fresh class object, so the file-level name can be stale.
+    import open_rag.parsers.docx as docx_mod
+
+    assert isinstance(parser, docx_mod.DocxParser)
+    assert parser.parser_version.startswith("python-docx:")

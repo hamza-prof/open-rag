@@ -33,3 +33,5 @@ data/
 
 # Logfire (local telemetry buffer)
 .logfire/
+# Git worktrees (skill-driven isolation)
+.worktrees/
