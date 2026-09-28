@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel
 
-from open_rag.chunkers.base import _JOINER, _ChunkerBase
+from open_rag.chunkers.base import _ATOMIC, _JOINER, _ChunkerBase
 from open_rag.config.models import FixedChunkerConfig
 from open_rag.core import Chunk, ParsedDocument
 from open_rag.registry.registry import register
@@ -19,8 +19,6 @@ from open_rag.registry.registry import register
 __all__ = ["FixedChunker"]
 
 _STRATEGY_VERSION = "fixed:0.1"
-
-_ATOMIC: frozenset[str] = frozenset({"table", "code"})
 
 
 @register("chunker", "fixed", config_model=FixedChunkerConfig)
