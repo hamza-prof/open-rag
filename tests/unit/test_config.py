@@ -148,3 +148,67 @@ def test_pdf_parser_config_table_mode_validated() -> None:
     PdfParserConfig(table_mode="fast", table_structure=False)  # valid
     with pytest.raises(ValidationError):
         PdfParserConfig(table_mode="precise")  # type: ignore[arg-type]
+
+
+# ---------------------------------------------------------------------------
+# Chunker config validation (M7) — cross-ref edge-cases.md §4 rows 4.1–4.3
+# ---------------------------------------------------------------------------
+
+
+def test_recursive_chunker_config_defaults() -> None:
+    from open_rag.config.models import RecursiveChunkerConfig
+
+    cfg = RecursiveChunkerConfig()
+    assert cfg.type == "recursive"
+    assert cfg.chunk_size == 1024
+    assert cfg.overlap == 128
+    assert cfg.tokenizer == "cl100k_base"
+
+
+def test_chunker_invalid_size_rejected() -> None:  # edge 4.1
+    from pydantic import ValidationError
+
+    from open_rag.config.models import (
+        FixedChunkerConfig,
+        RecursiveChunkerConfig,
+        SectionChunkerConfig,
+    )
+
+    for bad_size in (0, -1):
+        with pytest.raises(ValidationError):
+            RecursiveChunkerConfig(chunk_size=bad_size)
+        with pytest.raises(ValidationError):
+            FixedChunkerConfig(chunk_size=bad_size)
+        with pytest.raises(ValidationError):
+            SectionChunkerConfig(max_chunk_size=bad_size)
+
+    # boundary sanity: the smallest legal size constructs (overlap 0 — size 1 leaves no room)
+    RecursiveChunkerConfig(chunk_size=1, overlap=0)
+    FixedChunkerConfig(chunk_size=1)
+    SectionChunkerConfig(max_chunk_size=1)
+
+
+def test_chunker_overlap_ge_size_rejected() -> None:  # edge 4.2
+    from pydantic import ValidationError
+
+    from open_rag.config.models import FixedChunkerConfig, RecursiveChunkerConfig
+
+    for cls in (RecursiveChunkerConfig, FixedChunkerConfig):
+        with pytest.raises(ValidationError):
+            cls(chunk_size=64, overlap=64)  # overlap == size
+        with pytest.raises(ValidationError):
+            cls(chunk_size=64, overlap=65)  # overlap > size
+
+    # boundary sanity: overlap just under the size is legal (0 is Fixed's default)
+    RecursiveChunkerConfig(chunk_size=64, overlap=63)
+    FixedChunkerConfig(chunk_size=64, overlap=63)
+
+
+def test_chunker_negative_overlap_rejected() -> None:  # edge 4.3
+    from pydantic import ValidationError
+
+    from open_rag.config.models import FixedChunkerConfig, RecursiveChunkerConfig
+
+    for cls in (RecursiveChunkerConfig, FixedChunkerConfig):
+        with pytest.raises(ValidationError):
+            cls(chunk_size=64, overlap=-1)

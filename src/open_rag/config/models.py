@@ -19,9 +19,9 @@ the plaintext.
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Self
 
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import BaseModel, Field, SecretStr, model_validator
 
 __all__ = [
     # source
@@ -167,20 +167,40 @@ MetadataConfig = Annotated[
 # ---------------------------------------------------------------------------
 
 
-class RecursiveChunkerConfig(BaseModel):
+class _ChunkerSizeValidation(BaseModel):
+    """Shared invariant for token-budgeted chunker configs (edges 4.1–4.3): a positive
+    budget and ``0 <= overlap < chunk_size``. Checked at Settings load and at
+    ``registry.build`` — the config layer owns validation (M3 decision)."""
+
+    @model_validator(mode="after")
+    def _check_sizes(self) -> Self:
+        size = getattr(self, "chunk_size", None)
+        if size is None:
+            size = getattr(self, "max_chunk_size", None)
+        if size is not None and size <= 0:
+            raise ValueError("chunk_size/max_chunk_size must be > 0")
+        overlap = getattr(self, "overlap", 0)
+        if overlap < 0:
+            raise ValueError("overlap must be >= 0")
+        if size is not None and overlap >= size:
+            raise ValueError("overlap must be < chunk_size")
+        return self
+
+
+class RecursiveChunkerConfig(_ChunkerSizeValidation):
     type: Literal["recursive"] = "recursive"
     chunk_size: int = 1024
     overlap: int = 128
     tokenizer: str = "cl100k_base"
 
 
-class FixedChunkerConfig(BaseModel):
+class FixedChunkerConfig(_ChunkerSizeValidation):
     type: Literal["fixed"] = "fixed"
     chunk_size: int
     overlap: int = 0
 
 
-class SectionChunkerConfig(BaseModel):
+class SectionChunkerConfig(_ChunkerSizeValidation):
     type: Literal["section"] = "section"
     max_chunk_size: int = 1024
 
