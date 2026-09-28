@@ -171,6 +171,19 @@ def test_overlap_carries_tail_between_pieces() -> None:
     assert w1[:8] == w0[-8:]
 
 
+def test_single_oversize_word_char_split() -> None:
+    # One spaceless "word" (emoji in the middle — a torn codepoint would show
+    # as U+FFFD); the last-resort char splitter must stay lossless + in budget.
+    word = "x" * 40 + "🙂" * 10 + "y" * 40
+    parsed = make_parsed(el(word))
+    chunks = make_chunker(chunk_size=8, overlap=0).chunk(parsed)
+    assert len(chunks) > 1
+    for piece in chunks:
+        assert piece.token_count is not None and piece.token_count <= 8
+        assert "�" not in piece.text
+    assert "".join(piece.text for piece in chunks) == word
+
+
 def test_no_overlap_across_distinct_elements() -> None:
     first = el("first element words")
     second = el("second element words")
