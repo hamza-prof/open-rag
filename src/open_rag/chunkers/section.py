@@ -36,13 +36,8 @@ class SectionChunker(_ChunkerBase):
     def __init__(self, cfg: SectionChunkerConfig) -> None:
         self._cfg = cfg
 
-    @property
-    def strategy(self) -> str:
-        return "section"
-
-    @property
-    def strategy_version(self) -> str:
-        return _STRATEGY_VERSION
+    strategy = "section"
+    strategy_version = _STRATEGY_VERSION
 
     def chunk(self, parsed: ParsedDocument) -> list[Chunk]:
         budget = self._cfg.max_chunk_size
@@ -85,7 +80,8 @@ class SectionChunker(_ChunkerBase):
                 continue
             if kind in _ATOMIC:  # edges 4.9/4.10 — emitted alone
                 flush()
-                pieces = [text] if self._count_tokens(text) <= budget else self._split_lines(text, budget)
+                fits = self._count_tokens(text) <= budget
+                pieces = [text] if fits else self._split_lines(text, budget)
                 for piece in pieces:
                     chunks.append(
                         self._make_chunk(

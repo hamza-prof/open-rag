@@ -14,7 +14,7 @@ from tests.unit.chunkers._builders import el, make_parsed
 DEFAULTS = {"chunk_size": 64, "overlap": 0}
 
 
-def make_chunker(**overrides: int) -> "FixedChunker":  # noqa: F821
+def make_chunker(**overrides: int) -> FixedChunker:  # noqa: F821
     from open_rag.chunkers.fixed import FixedChunker
     from open_rag.config.models import FixedChunkerConfig
 

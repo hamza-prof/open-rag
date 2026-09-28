@@ -18,11 +18,9 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 from functools import partial
-
 from typing import Any
 
-from open_rag.core import Chunk, ParsedDocument
-from open_rag.core import ids
+from open_rag.core import Chunk, ParsedDocument, ids
 from open_rag.interfaces.chunker import BaseChunker
 
 __all__ = ["_ChunkerBase", "_count_tokens"]
@@ -111,9 +109,7 @@ class _ChunkerBase(BaseChunker):
             chunker_version=self.strategy_version,
         )
 
-    def _split_run(
-        self, text: str, budget: int, overlap: int, _level: int = 0
-    ) -> list[str]:
+    def _split_run(self, text: str, budget: int, overlap: int, _level: int = 0) -> list[str]:
         """Split an oversize run down the separator hierarchy (element → sentence →
         word → char last-resort); ``overlap``-token tail carries between consecutive
         pieces of the same run.

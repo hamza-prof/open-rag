@@ -6,7 +6,6 @@ import pytest
 
 from open_rag.chunkers.fixed import FixedChunker
 from open_rag.config.models import FixedChunkerConfig
-
 from tests.contracts.test_chunker_contract import ChunkerContract
 
 

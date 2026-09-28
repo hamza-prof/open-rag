@@ -11,7 +11,7 @@ import string
 from tests.unit.chunkers._builders import el, make_parsed
 
 
-def make_chunker(**overrides: int) -> "SectionChunker":  # noqa: F821
+def make_chunker(**overrides: int) -> SectionChunker:  # noqa: F821
     from open_rag.chunkers.section import SectionChunker
     from open_rag.config.models import SectionChunkerConfig
 
@@ -22,7 +22,7 @@ def letters(n: int) -> str:
     return " ".join(string.ascii_lowercase[i % 26] for i in range(n))
 
 
-def heading(text: str, level: int = 1) -> "Element":  # noqa: F821
+def heading(text: str, level: int = 1) -> Element:  # noqa: F821
     return el(text, kind="heading", heading_path=[text], heading_level=level)
 
 

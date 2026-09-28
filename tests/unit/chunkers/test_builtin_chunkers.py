@@ -37,11 +37,14 @@ def test_builtin_chunker_registered(name: str) -> None:
 def test_builtin_chunker_exposes_config_model(name: str) -> None:
     cls = default_registry.get("chunker", name).cls
     assert cls.__config_model__ is BUILTINS[name]
-    assert cls is {
-        "recursive": RecursiveChunker,
-        "fixed": FixedChunker,
-        "section": SectionChunker,
-    }[name]
+    assert (
+        cls
+        is {
+            "recursive": RecursiveChunker,
+            "fixed": FixedChunker,
+            "section": SectionChunker,
+        }[name]
+    )
 
 
 def test_build_recursive_from_raw_config() -> None:

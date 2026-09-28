@@ -38,13 +38,8 @@ class RecursiveChunker(_ChunkerBase):
     def __init__(self, cfg: RecursiveChunkerConfig) -> None:
         self._cfg = cfg
 
-    @property
-    def strategy(self) -> str:
-        return "recursive"
-
-    @property
-    def strategy_version(self) -> str:
-        return _STRATEGY_VERSION
+    strategy = "recursive"
+    strategy_version = _STRATEGY_VERSION
 
     def chunk(self, parsed: ParsedDocument) -> list[Chunk]:
         budget = self._cfg.chunk_size
@@ -82,7 +77,8 @@ class RecursiveChunker(_ChunkerBase):
             kind = element.kind
             if kind in _ATOMIC:  # edges 4.9/4.10 — emitted alone
                 flush()
-                pieces = [text] if self._count_tokens(text) <= budget else self._split_lines(text, budget)
+                fits = self._count_tokens(text) <= budget
+                pieces = [text] if fits else self._split_lines(text, budget)
                 for piece in pieces:
                     chunks.append(
                         self._make_chunk(
