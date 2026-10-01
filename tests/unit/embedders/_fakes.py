@@ -8,9 +8,56 @@ so mock responses and fake-plugin vectors are mentally interchangeable.
 from __future__ import annotations
 
 import hashlib
+import json
 from typing import Any
 
-__all__ = ["FakeCache", "deterministic_values"]
+import httpx
+
+_OLLAMA_EMBED_PATH = "/api/embed"
+
+
+def ollama_transport(
+    calls: list[dict[str, Any]],
+    *,
+    dim: int = 768,
+    respond: Any | None = None,
+) -> httpx.MockTransport:
+    """Mock Ollama ``/api/embed``: records request bodies, echoes deterministic vectors.
+
+    ``respond(request_count, body)`` overrides the response fully (edge injection:
+    dim mismatches, 5xx, ...); by default each input text gets ``deterministic_values``.
+    """
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == _OLLAMA_EMBED_PATH
+        body = json.loads(request.content)
+        calls.append(body)
+        if respond is not None:
+            return respond(len(calls), body)
+        texts = body["input"]
+        assert isinstance(texts, list)
+        return httpx.Response(
+            200,
+            json={"embeddings": [deterministic_values(t, dim) for t in texts]},
+        )
+
+    return httpx.MockTransport(handler)
+
+
+def mk_ollama_client(
+    calls: list[dict[str, Any]],
+    *,
+    dim: int = 768,
+    respond: Any | None = None,
+) -> Any:
+    import ollama
+
+    return ollama.AsyncClient(
+        host="http://test", transport=ollama_transport(calls, dim=dim, respond=respond)
+    )
+
+
+__all__ = ["FakeCache", "deterministic_values", "mk_ollama_client", "ollama_transport"]
 
 
 def deterministic_values(text: str, dim: int) -> list[float]:
