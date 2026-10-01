@@ -35,6 +35,9 @@ data/
 .logfire/
 # Git worktrees (skill-driven isolation)
 .worktrees/
+# Knowledge graph output (graphify)
+.claude/
+graphify-out/
 
 # Docs stay local-only — never commit/push docs/ or any .md except README.md
 docs/
