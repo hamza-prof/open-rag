@@ -11,11 +11,14 @@ import importlib
 
 import pytest
 
-from open_rag.config.models import OllamaEmbedderConfig
+from open_rag.config.models import OllamaEmbedderConfig, OpenAIEmbedderConfig
+from open_rag.embedders.ollama import OllamaEmbedder
+from open_rag.embedders.openai import OpenAIEmbedder
 from open_rag.registry.registry import default_registry
 
 BUILTINS = {
-    "ollama": OllamaEmbedderConfig,
+    "ollama": (OllamaEmbedder, OllamaEmbedderConfig),
+    "openai": (OpenAIEmbedder, OpenAIEmbedderConfig),
 }
 
 
@@ -26,12 +29,10 @@ def test_builtin_embedder_registered(name: str) -> None:
 
 @pytest.mark.parametrize("name", list(BUILTINS))
 def test_builtin_embedder_exposes_config_model(name: str) -> None:
+    cls, config_model = BUILTINS[name]
     spec = default_registry.get("embedder", name)
-    assert spec.config_model is BUILTINS[name]
-    if name == "ollama":
-        from open_rag.embedders.ollama import OllamaEmbedder
-
-        assert spec.cls is OllamaEmbedder
+    assert spec.config_model is config_model
+    assert spec.cls is cls
 
 
 def test_build_ollama_from_raw_config() -> None:
@@ -49,7 +50,10 @@ def test_build_rejects_invalid_embedder_config() -> None:
         default_registry.build("embedder", "ollama", {"type": "ollama", "dim": "not-int"})
 
 
-@pytest.mark.parametrize("module_path", ["open_rag.embedders.base", "open_rag.embedders.ollama"])
+@pytest.mark.parametrize(
+    "module_path",
+    ["open_rag.embedders.base", "open_rag.embedders.ollama", "open_rag.embedders.openai"],
+)
 def test_embedder_module_imports_in_skeleton_install(module_path: str) -> None:
     """Module import must not need an SDK connection (lazy imports) — offline install."""
     module = importlib.import_module(module_path)
