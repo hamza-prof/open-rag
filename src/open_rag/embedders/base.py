@@ -97,6 +97,13 @@ async def _embed(
             missing.append(key)
 
     resolved: dict[str, list[float]] = {}
+
+    async def bank(key: str, values: list[float]) -> None:
+        """Dim-gate + stamp + cache-put one resolved vector (edge 5.6 before 5.8, never after)."""
+        resolved[key] = _make_vector(values, model_version, dim).values
+        if cache is not None:
+            await cache.put(model_version, key, resolved[key])
+
     for start in range(0, len(missing), batch_size):
         batch_keys = missing[start : start + batch_size]
         batch = [key_texts[key] for key in batch_keys]
@@ -104,15 +111,16 @@ async def _embed(
             values_list = await send_batch(batch)
         except Exception:
             # edge 5.4: a batch that fails (retries exhausted / non-retryable) falls back to
-            # per-item sends — the other batches banked already; item failures propagate.
-            values_list = []
+            # per-item sends. Each success is banked the moment it is paid for — a later
+            # item's failure never costs an already-billed embedding. The failing item's
+            # error propagates; the other batches banked already.
             for key in batch_keys:
-                values_list.extend(await send_batch([key_texts[key]]))
+                (item_values,) = await send_batch([key_texts[key]])  # wrong count fails loudly
+                await bank(key, item_values)
+            continue  # values banked above; skip the shared loop's second put
         for key, values in zip(batch_keys, values_list, strict=True):
             # strict: a provider returning the wrong vector count fails loudly, never truncates
-            resolved[key] = _make_vector(values, model_version, dim).values  # dim-gated first
-            if cache is not None:
-                await cache.put(model_version, key, resolved[key])
+            await bank(key, values)
 
     for key in resolved:
         vector = _make_vector(resolved[key], model_version, dim)

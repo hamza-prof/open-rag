@@ -5,6 +5,9 @@ Edges exercised: 5.1 ([]→[]), 5.4 (mid-batch fallback), 5.6 (dim mismatch), 5.
 
 from __future__ import annotations
 
+import pytest
+
+from open_rag.core import ids
 from open_rag.embedders import EmbeddingDimensionError
 from open_rag.embedders.base import _embed, _truncate_openai
 from tests.unit.embedders._fakes import FakeCache, deterministic_values
@@ -128,11 +131,42 @@ async def test_mid_batch_failure_falls_back_to_items() -> None:
     assert rec.calls[2:] == [["c"], ["d"]]
 
 
+async def test_fallback_banks_successes_before_a_later_item_fails() -> None:
+    """Edge 5.4 / plan I1: in the per-item fallback, an item's embedding is banked into the
+    cache the moment it is paid for — a later item's failure never costs an already-billed
+    embedding. The failing item's error still propagates."""
+
+    class FailBatchAndY:
+        """Batch requests always fail; item 'x' succeeds; item 'y' always fails."""
+
+        def __init__(self) -> None:
+            self.calls: list[list[str]] = []
+
+        async def __call__(self, batch: list[str]) -> list[list[float]]:
+            self.calls.append(list(batch))
+            if len(batch) >= 2 or batch == ["y"]:
+                raise ConnectionError("simulated failure")
+            return [deterministic_values(t, _DIM) for t in batch]
+
+    cache = FakeCache()
+    double = FailBatchAndY()
+    with pytest.raises(ConnectionError):
+        await _embed(
+            ["x", "y"],
+            send_batch=double,
+            model_version=_MODEL,
+            dim=_DIM,
+            batch_size=2,
+            cache=cache,
+            truncate=None,
+        )
+    assert cache.dump()[f"{_MODEL}|{ids.content_hash('x')}"] == deterministic_values("x", _DIM)
+    assert set(cache.dump()) == {f"{_MODEL}|{ids.content_hash('x')}"}  # 'y' never banked
+
+
 async def test_cache_hit_skips_send() -> None:
     cache = FakeCache()
     seeded = deterministic_values("a", _DIM)
-    from open_rag.core import ids
-
     cache.seed(_MODEL, ids.content_hash("a"), seeded)
     rec = BatchRecorder()
     out = await _embed(
@@ -150,8 +184,6 @@ async def test_cache_hit_skips_send() -> None:
 
 
 async def test_cache_put_happens() -> None:
-    from open_rag.core import ids
-
     cache = FakeCache()
     await _embed(
         ["a", "b"],
