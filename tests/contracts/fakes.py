@@ -214,6 +214,36 @@ class FakeEmbedder(Embedder):
         return out
 
 
+def _fake_cond(cond: dict[str, Any], payload: dict[str, Any]) -> bool:
+    """One canonical condition ({"field", "match"|"range"}) against a payload."""
+    field = cond["field"]
+    if field not in payload:
+        return False
+    val = payload[field]
+    if "match" in cond:
+        match = cond["match"]
+        return val in match if isinstance(match, list) else val == match
+    rng = cond["range"]
+    checks = {
+        "gt": lambda v, b: v > b,
+        "gte": lambda v, b: v >= b,
+        "lt": lambda v, b: v < b,
+        "lte": lambda v, b: v <= b,
+    }
+    return all(checks[b](val, rng[b]) for b in rng)
+
+
+def _fake_matches(filter: dict[str, Any], payload: dict[str, Any]) -> bool:
+    must = filter.get("must") or []
+    must_not = filter.get("must_not") or []
+    should = filter.get("should") or []
+    return (
+        all(_fake_cond(c, payload) for c in must)
+        and not any(_fake_cond(c, payload) for c in must_not)
+        and (any(_fake_cond(c, payload) for c in should) if should else True)
+    )
+
+
 class FakeVectorStore(VectorStore):
     __config_model__ = FakeStoreConfig
 
@@ -225,7 +255,13 @@ class FakeVectorStore(VectorStore):
 
     async def ensure_collection(self, dim: int, model_version: str) -> None:
         if self._dim is not None and self._dim != dim:
-            raise ValueError(f"dim mismatch: have {self._dim}, got {dim}")
+            from open_rag.stores import StoreDimensionError
+
+            raise StoreDimensionError(f"docs: expected dim {self._dim}, got {dim}")
+        if self._model is not None and self._model != model_version:
+            from open_rag.stores import StoreMetadataError
+
+            raise StoreMetadataError(f"docs: recorded model {self._model} != {model_version}")
         self._dim = dim
         self._model = model_version
 
@@ -237,6 +273,28 @@ class FakeVectorStore(VectorStore):
     async def delete(self, ids: list[str]) -> None:
         for cid in ids:
             self._points.pop(cid, None)  # delete-missing is a no-op
+
+    async def delete_by_filter(self, filter: dict[str, Any] | None) -> int:
+        if filter is None:  # match-all
+            n = len(self._points)
+            self._points.clear()
+            return n
+        doomed = [cid for cid, (_, p) in self._points.items() if _fake_matches(filter, p)]
+        for cid in doomed:
+            del self._points[cid]
+        return len(doomed)
+
+    async def set_payload(self, ids: list[str], payload: dict[str, Any]) -> None:
+        for cid in ids:
+            if cid in self._points:
+                vals, p = self._points[cid]
+                self._points[cid] = (vals, {**p, **payload})
+
+    async def list_ids(self, limit: int, offset: str | None = None) -> tuple[list[str], str | None]:
+        ids = list(self._points)  # insertion order
+        start = ids.index(offset) + 1 if offset is not None else 0
+        page = ids[start : start + limit]
+        return page, (page[-1] if page and start + limit < len(ids) else None)
 
     async def query(
         self,

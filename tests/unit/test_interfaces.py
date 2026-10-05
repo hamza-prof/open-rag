@@ -72,3 +72,19 @@ def test_all_six_interfaces_expose_protocols() -> None:
         # runtime_checkable Protocols support isinstance against instances; the class itself
         # is a typing.Protocol subclass.
         assert hasattr(proto, "_is_runtime_protocol")
+
+
+def test_vector_store_subclass_missing_new_method_is_rejected() -> None:
+    from open_rag.interfaces.store import VectorStore
+
+    with pytest.raises(TypeError):  # raised at class definition (enforce_overrides)
+
+        class _MissingMethodStore(VectorStore):  # noqa: WPS431 -- test-only subclass
+            async def ensure_collection(self, dim: int, model_version: str) -> None: ...
+            async def upsert(self, vectors: list, payloads: list) -> None: ...
+            async def delete(self, ids: list[str]) -> None: ...
+            async def query(self, vector: list[float], top_k: int, *, filter=None) -> list: ...
+            async def delete_by_filter(self, filter: dict | None) -> int: ...
+            async def set_payload(self, ids: list[str], payload: dict) -> None: ...
+
+            # list_ids deliberately missing
