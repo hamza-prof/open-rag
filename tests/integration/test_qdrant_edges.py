@@ -8,6 +8,7 @@ offline; this file proves the client-shape assumptions the stub hard-codes.
 from __future__ import annotations
 
 import asyncio
+import socket
 
 import httpx
 import pytest
@@ -160,6 +161,13 @@ async def test_edge_6_8_score_normalization_live(qdrant_client, qdrant_config):
     assert by_id["c1"].score == pytest.approx((by_id["c1"].distance + 1) / 2, abs=1e-9)
 
 
+def _dead_port() -> int:
+    """Bind-and-release an ephemeral port — never the compose-published 6333."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]  # type: ignore[return-value]
+
+
 async def test_edge_6_7_dead_port_retries_then_raises(monkeypatch):
     """No docker needed: REST against a guaranteed-dead port. REST wraps the transport
     error as ``ResponseHandlingException``; retryable (wraps httpx.ConnectError), so
@@ -174,8 +182,13 @@ async def test_edge_6_7_dead_port_retries_then_raises(monkeypatch):
         return orig(exc)
 
     monkeypatch.setattr(qmod, "_is_retryable", counting)
+    port = _dead_port()
+    # dead-port precondition (review F1): something must NOT be listening —
+    # a compose-published 6333 here would silently hit a live Qdrant instead.
+    with socket.socket() as probe:
+        assert probe.connect_ex(("127.0.0.1", port)) != 0
     cfg = QdrantStoreConfig(
-        host="http://127.0.0.1", grpc_port=1, prefer_grpc=False, collection="dead"
+        host=f"http://127.0.0.1:{port}", grpc_port=1, prefer_grpc=False, collection="dead"
     )
     store = QdrantVectorStore(cfg)
     with pytest.raises(ResponseHandlingException) as excinfo:

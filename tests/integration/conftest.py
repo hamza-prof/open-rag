@@ -43,8 +43,6 @@ def qdrant_config(qdrant_container) -> QdrantStoreConfig:  # noqa: ANN202
 
 @pytest.fixture
 async def qdrant_client(qdrant_container):  # noqa: ANN202
-    from qdrant_client import AsyncQdrantClient
-
     client = qdrant_container.get_async_client(check_compatibility=False)
     yield client
     await client.close()

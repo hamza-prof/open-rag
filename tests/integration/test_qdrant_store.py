@@ -27,8 +27,6 @@ class TestQdrantStoreContract(StoreContract):
         cached upsert gate (D6) must agree with what collection metadata records."""
 
         def _make(chunk_id: str, dim: int = 4, model: str = _MODEL) -> Vector:
-            return Vector(
-                chunk_id=chunk_id, values=[0.1] * dim, embed_dims=dim, embed_model=model
-            )
+            return Vector(chunk_id=chunk_id, values=[0.1] * dim, embed_dims=dim, embed_model=model)
 
         return _make
