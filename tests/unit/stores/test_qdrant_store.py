@@ -306,3 +306,24 @@ async def test_retry_exhausts_three_attempts():
     with pytest.raises(TimeoutError):
         await store.upsert([make_vector("c1")], [{"chunk_id": "c1"}])
     assert client.collections["m9"]["points"] == {}
+
+
+# --- retry policy edges (found live, Task 6) -----------------------------
+
+
+def test_is_retryable_rest_wrapped_transport_error():
+    """REST mode wraps transport faults in ResponseHandlingException (verified live:
+    dead port → ResponseHandlingException(httpx.ConnectError)); only retryable when the
+    wrapped source is a transport fault."""
+    import httpx
+    from qdrant_client.http.exceptions import ResponseHandlingException
+
+    from open_rag.stores.qdrant import _is_retryable
+
+    wrapped = ResponseHandlingException(httpx.ConnectError("dead port"))
+    assert _is_retryable(wrapped)
+    assert wrapped.source is wrapped.__cause__ or wrapped.source is not None
+    permanent = ResponseHandlingException(ValueError("bad request shape"))
+    assert not _is_retryable(permanent)
+    assert not _is_retryable(ValueError("bad filter"))
+    assert _is_retryable(TimeoutError("stub"))

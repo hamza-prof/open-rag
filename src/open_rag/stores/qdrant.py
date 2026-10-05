@@ -46,10 +46,16 @@ def _is_retryable(exc: BaseException) -> bool:
     """Retry connection/transport failures and gRPC UNAVAILABLE/DEADLINE_EXCEEDED only.
 
     A bad filter (``ValueError``), a dim/model gate error, or any other program fault is
-    permanent — retrying it would loop.
+    permanent — retrying it would loop. REST mode wraps transport faults in the client's
+    ``ResponseHandlingException`` (its ``source`` carries the real cause — verified live:
+    a dead port surfaces as ``ResponseHandlingException(httpx.ConnectError)``).
     """
     import httpx
+    from qdrant_client.http.exceptions import ResponseHandlingException
 
+    if isinstance(exc, ResponseHandlingException):
+        cause = exc.__cause__ or exc.source
+        return isinstance(cause, (ConnectionError, TimeoutError, httpx.TransportError))
     if isinstance(exc, (ConnectionError, TimeoutError, httpx.TransportError)):
         return True
     try:
@@ -118,10 +124,14 @@ class QdrantVectorStore:
         if self._client is None:
             from qdrant_client import AsyncQdrantClient
 
+            # host may carry a scheme ("http://...") — AsyncQdrantClient wants that as url
+            kwargs: dict[str, Any] = (
+                {"url": self._cfg.host} if "://" in self._cfg.host else {"host": self._cfg.host}
+            )
             self._client = AsyncQdrantClient(
-                host=self._cfg.host,
                 grpc_port=self._cfg.grpc_port,
                 prefer_grpc=self._cfg.prefer_grpc,
+                **kwargs,
             )
         return self._client
 
