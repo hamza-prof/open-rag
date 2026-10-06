@@ -173,11 +173,18 @@ class _StubClient:
         selector = points if points is not None else kwargs.get("points_selector")
         self._note("set_payload")
         col = self._col(name)
+        missing = [str(pid) for pid in selector.points if str(pid) not in col["points"]]
+        if missing:  # server 404s ("No point with id ... found") — verified live (M9 fix pass)
+            raise ValueError(f"No point with id {missing[0]} found")
         for pid in selector.points:
-            if str(pid) in col["points"]:
-                vals, old = col["points"][str(pid)]
-                col["points"][str(pid)] = (vals, {**old, **payload})
+            vals, old = col["points"][str(pid)]
+            col["points"][str(pid)] = (vals, {**old, **payload})
         return None
+
+    async def retrieve(self, name: str, ids: list[Any], **kwargs: Any) -> list[m.Record]:
+        self._note("retrieve")
+        col = self._col(name)
+        return [m.Record(id=str(pid), payload=None) for pid in ids if str(pid) in col["points"]]
 
     async def scroll(self, name: str, **kwargs: Any) -> tuple[list[m.Record], Any]:
         self._note("scroll")

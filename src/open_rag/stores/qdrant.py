@@ -296,11 +296,17 @@ class QdrantVectorStore:
         if not ids:
             return
         name = self._cfg.collection
+        # The server 404s when a PointIdsList names a missing point, but the contract
+        # (and Fake semantics) say missing id = no-op: look up what actually exists.
+        wanted = [point_id(i) for i in ids]
+        existing = await self._run(lambda cl: cl.retrieve(name, ids=wanted, with_payload=False))
+        if not existing:
+            return  # every id missing — skip the set_payload round-trip
         await self._run(
             lambda cl: cl.set_payload(
                 name,
                 payload=payload,
-                points=m.PointIdsList(points=[point_id(i) for i in ids]),
+                points=m.PointIdsList(points=[rec.id for rec in existing]),
                 wait=True,
             )
         )

@@ -213,6 +213,25 @@ async def test_set_payload_maps_chunk_ids():
     assert p == {"chunk_id": "c1", "page": 9}  # merge, not replace
 
 
+async def test_set_payload_missing_id_is_noop_not_404():
+    """Contract: missing chunk_id = no-op (Fake semantics). Qdrant 404s on a missing
+    point id, so the store must filter to existing ids via retrieve first."""
+    client = _StubClient()
+    store = make_store(client)
+    await store.ensure_collection(DIM, MODEL)
+    await store.upsert([make_vector("c1")], [{"chunk_id": "c1", "page": 1}])
+    await store.set_payload(["c1", "ghost"], {"page": 2})  # mixed present+missing: no raise
+    _, p = client.collections["m9"]["points"][qi.point_id("c1")]
+    assert p == {"chunk_id": "c1", "page": 2}
+    assert len(client.collections["m9"]["points"]) == 1
+    sp = client.calls.get("set_payload", 0)  # delta anchors for the no-op halves
+    await store.set_payload(["ghost"], {"page": 3})  # all-missing: no-op
+    assert client.calls.get("set_payload", 0) == sp  # never round-tripped for ghosts only
+    rp = client.calls.get("retrieve", 0)
+    await store.set_payload([], {"page": 4})  # empty ids: no-op, not even the lookup
+    assert client.calls.get("retrieve", 0) == rp
+
+
 async def test_list_ids_scroll_roundtrip():
     client = _StubClient()
     store = make_store(client)
