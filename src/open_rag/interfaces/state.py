@@ -28,7 +28,7 @@ from open_rag.core import DocumentRecord
 from open_rag.indexing.diff import ChunkRef
 from open_rag.interfaces._abc import enforce_overrides
 
-__all__ = ["DocLock", "StateStore", "StateStoreProtocol"]
+__all__ = ["CollectionLock", "DocLock", "StateStore", "StateStoreProtocol"]
 
 DEFAULT_LOCK_TTL_S = 900.0
 
@@ -38,6 +38,15 @@ class DocLock:
     """The handle :meth:`StateStore.acquire_doc_lock` returns and :meth:`release_doc_lock` takes."""
 
     doc_id: str
+    owner: str
+    expires_at: float
+
+
+@dataclass(frozen=True, slots=True)
+class CollectionLock:
+    """The handle for the edge 7.14 single-writer lease (one writer per collection at a time)."""
+
+    collection: str
     owner: str
     expires_at: float
 
@@ -111,6 +120,22 @@ class StateStore(ABC):
     def find_stale_in_progress(self, timeout: float) -> list[DocumentRecord]:
         """Rows stuck ``in_progress`` with ``updated_at`` older than ``timeout`` seconds."""
 
+    # -- single-writer collection lock (edge 7.14) ----------------------------
+
+    @abstractmethod
+    def acquire_collection_lock(
+        self, collection: str, owner: str, ttl: float = DEFAULT_LOCK_TTL_S
+    ) -> CollectionLock:
+        """Take the collection's exclusive lease. Held live -> ``CollectionLockedError``."""
+
+    @abstractmethod
+    def release_collection_lock(self, lock: CollectionLock) -> None:
+        """Drop the lease by (collection, owner) — stale holders cannot displace the new one."""
+
+    @abstractmethod
+    def extend_collection_lock(self, lock: CollectionLock, ttl: float) -> CollectionLock:
+        """Heartbeat: push the owner's ``expires_at`` forward by ``ttl``; refuse if displaced."""
+
     def close(self) -> None:  # noqa: B027 - optional teardown hook, not an abstract requirement
         """Release the backing connection (the concrete impl owns the real teardown)."""
 
@@ -134,6 +159,9 @@ class StateStore(ABC):
                 "acquire_doc_lock",
                 "release_doc_lock",
                 "find_stale_in_progress",
+                "acquire_collection_lock",
+                "release_collection_lock",
+                "extend_collection_lock",
             ),
         )
 
@@ -171,3 +199,11 @@ class StateStoreProtocol(Protocol):
     def release_doc_lock(self, lock: DocLock) -> None: ...
 
     def find_stale_in_progress(self, timeout: float) -> list[DocumentRecord]: ...
+
+    def acquire_collection_lock(
+        self, collection: str, owner: str, ttl: float = DEFAULT_LOCK_TTL_S
+    ) -> CollectionLock: ...
+
+    def release_collection_lock(self, lock: CollectionLock) -> None: ...
+
+    def extend_collection_lock(self, lock: CollectionLock, ttl: float) -> CollectionLock: ...

@@ -195,3 +195,85 @@ def test_release_doc_lock_allows_reacquire(tmp_path) -> None:
         assert store._conn.execute("SELECT COUNT(*) FROM doc_locks").fetchone()[0] == 1
     finally:
         store.close()
+
+
+# -- Task 5: per-collection single-writer lock (edge 7.14) ---------------------------------
+
+
+def test_second_runner_refused_with_typed_error(tmp_path) -> None:
+
+    from open_rag.indexing._errors import CollectionLockedError
+
+    store = make_store(tmp_path / "state.db")
+    try:
+        store.acquire_collection_lock("proj", "runner-a", ttl=60.0)
+        with pytest.raises(CollectionLockedError, match="proj"):
+            store.acquire_collection_lock("proj", "runner-b", ttl=60.0)
+        # A different collection is unaffected (the lock is per-collection, not global).
+        store.acquire_collection_lock("other", "runner-b", ttl=60.0)
+    finally:
+        store.close()
+
+
+def test_lock_expired_after_ttl_steals(tmp_path) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from open_rag.indexing._errors import CollectionLockedError
+
+    store = make_store(tmp_path / "state.db")
+    try:
+        store.acquire_collection_lock("proj", "runner-a", ttl=60.0)
+        with pytest.raises(CollectionLockedError):
+            store.acquire_collection_lock("proj", "runner-b", ttl=60.0)
+        expired = datetime.now(UTC) - timedelta(seconds=1)
+        store._conn.execute(
+            "UPDATE collection_locks SET expires_at=? WHERE collection=?",
+            (expired.timestamp(), "proj"),
+        )
+        lock = store.acquire_collection_lock("proj", "runner-b", ttl=60.0)
+        assert lock.owner == "runner-b"
+        # The old holder is displaced — it cannot extend a lock it no longer owns.
+        stale = make_collection_lock("proj", "runner-a", 0.0)
+        with pytest.raises(CollectionLockedError):
+            store.extend_collection_lock(stale, ttl=60.0)
+    finally:
+        store.close()
+
+
+def test_lock_released_allows_reacquire(tmp_path) -> None:
+
+    store = make_store(tmp_path / "state.db")
+    try:
+        lock = store.acquire_collection_lock("proj", "runner-a", ttl=60.0)
+        store.release_collection_lock(lock)
+        store.acquire_collection_lock("proj", "runner-b", ttl=60.0)
+        # Released owner cannot release (or resurrect) the new holder's lease.
+        store.release_collection_lock(lock)
+        still = store._conn.execute(
+            "SELECT owner FROM collection_locks WHERE collection='proj'"
+        ).fetchone()
+        assert still[0] == "runner-b"
+    finally:
+        store.close()
+
+
+def test_lease_extension_bumps_expiry(tmp_path) -> None:
+    # A long-running sync heartbeats: extend_collection_lock pushes expires_at forward.
+
+    store = make_store(tmp_path / "state.db")
+    try:
+        before = store.acquire_collection_lock("proj", "runner-a", ttl=1.0)
+        after = store.extend_collection_lock(before, ttl=60.0)
+        assert after.expires_at > before.expires_at
+        row = store._conn.execute(
+            "SELECT expires_at, owner FROM collection_locks WHERE collection='proj'"
+        ).fetchone()
+        assert row == (after.expires_at, "runner-a")
+    finally:
+        store.close()
+
+
+def make_collection_lock(collection: str, owner: str, expires_at: float):
+    from open_rag.interfaces.state import CollectionLock
+
+    return CollectionLock(collection=collection, owner=owner, expires_at=expires_at)

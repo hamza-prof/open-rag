@@ -23,9 +23,14 @@ from pathlib import Path
 from typing import Any
 
 from open_rag.core import DocumentRecord
-from open_rag.indexing._errors import StateLockHeldError
+from open_rag.indexing._errors import CollectionLockedError, StateLockHeldError
 from open_rag.indexing.diff import ChunkRef
-from open_rag.interfaces.state import DEFAULT_LOCK_TTL_S, DocLock, StateStore
+from open_rag.interfaces.state import (
+    DEFAULT_LOCK_TTL_S,
+    CollectionLock,
+    DocLock,
+    StateStore,
+)
 
 __all__ = ["SQLiteStateStore"]
 
@@ -90,6 +95,12 @@ CREATE TABLE IF NOT EXISTS doc_paths (
 CREATE INDEX IF NOT EXISTS doc_paths_doc ON doc_paths(doc_id);
 CREATE TABLE IF NOT EXISTS doc_locks (
     doc_id      TEXT PRIMARY KEY,
+    owner       TEXT NOT NULL,
+    acquired_at REAL NOT NULL,
+    expires_at  REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS collection_locks (
+    collection  TEXT PRIMARY KEY,
     owner       TEXT NOT NULL,
     acquired_at REAL NOT NULL,
     expires_at  REAL NOT NULL
@@ -262,6 +273,51 @@ class SQLiteStateStore(StateStore):
             self._conn.execute(
                 "DELETE FROM doc_locks WHERE doc_id=? AND owner=?", (lock.doc_id, lock.owner)
             )
+
+    # -- single-writer collection lock (edge 7.14) -----------------------------
+
+    def acquire_collection_lock(
+        self, collection: str, owner: str, ttl: float = DEFAULT_LOCK_TTL_S
+    ) -> CollectionLock:
+        now = time.time()
+        with self.transaction():
+            row = self._conn.execute(
+                "SELECT owner, expires_at FROM collection_locks WHERE collection=?", (collection,)
+            ).fetchone()
+            if row is not None and row[1] > now:
+                raise CollectionLockedError(
+                    f"collection {collection!r} is being written by {row[0]!r} (lease live)"
+                )
+            # No row, or an expired lease -> stale-lease takeover (a crashed writer can't release).
+            expires_at = now + ttl
+            self._conn.execute(
+                "INSERT INTO collection_locks (collection, owner, acquired_at, expires_at)"
+                " VALUES (?,?,?,?) ON CONFLICT(collection) DO UPDATE SET owner=excluded.owner,"
+                " acquired_at=excluded.acquired_at, expires_at=excluded.expires_at",
+                (collection, owner, now, expires_at),
+            )
+        return CollectionLock(collection=collection, owner=owner, expires_at=expires_at)
+
+    def release_collection_lock(self, lock: CollectionLock) -> None:
+        with self.transaction():
+            self._conn.execute(
+                "DELETE FROM collection_locks WHERE collection=? AND owner=?",
+                (lock.collection, lock.owner),
+            )
+
+    def extend_collection_lock(self, lock: CollectionLock, ttl: float) -> CollectionLock:
+        with self.transaction():
+            cur = self._conn.execute(
+                "UPDATE collection_locks SET expires_at=? WHERE collection=? AND owner=?"
+                " RETURNING expires_at",
+                (time.time() + ttl, lock.collection, lock.owner),
+            ).fetchone()
+            if cur is None:
+                raise CollectionLockedError(
+                    f"collection {lock.collection!r} lease was lost"
+                    f" (owner {lock.owner!r} displaced)"
+                )
+        return CollectionLock(collection=lock.collection, owner=lock.owner, expires_at=cur[0])
 
     def find_stale_in_progress(self, timeout: float) -> list[DocumentRecord]:
         cutoff = _dt.now(UTC) - timedelta(seconds=timeout)
