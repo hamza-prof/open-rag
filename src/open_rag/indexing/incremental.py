@@ -41,13 +41,25 @@ from open_rag.interfaces.source import DocumentSource
 from open_rag.interfaces.state import StateStore
 from open_rag.interfaces.store import VectorStore
 
-__all__ = ["ClassifyResult", "DocAction", "IncrementalIndexer", "SyncReport", "classify_docs"]
+__all__ = [
+    "ClassifyResult",
+    "DocAction",
+    "IncrementalIndexer",
+    "JanitorReport",
+    "SyncReport",
+    "classify_docs",
+]
 
 Classification = str  # one of "added" | "modified" | "unchanged" | "moved" | "deleted"
 
 # Edge 7.13 — a deletion wiping more than this share of the manifest is refused unless the
 # caller passes ``allow_wipe=True`` (broken source / mistaken path, not a normal backup).
 _MAX_DELETION_SHARE = 0.5
+
+# Janitor (§10.4): an in_progress row older than this is a crashed run — rollback territory.
+_STALE_TIMEOUT_S = 3600.0
+
+_PAGE_SIZE = 1000
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,6 +129,24 @@ def classify_docs(listed: Sequence[DocumentRef], state: StateStore) -> ClassifyR
     )
 
 
+@dataclass
+class JanitorReport:
+    """What one janitor pass did (§10.5): store-vs-manifest reconcile totals."""
+
+    orphans_deleted: int = 0
+    backfilled_docs: int = 0
+    backfilled_vectors: int = 0
+    stale_repaired: int = 0
+    stale_vectors_removed: int = 0
+    version_fallbacks: int = 0
+    errors: list[str] = field(default_factory=list)
+
+
+def _meta_hash(meta: dict[str, Any]) -> str:
+    """Stable hash over extracted metadata (same rule on both writes and builds)."""
+    return hashlib.sha256(json.dumps(meta, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+
+
 class IncrementalIndexer:
     """The manifest-first incremental pipeline (impl-plan §10).
 
@@ -142,6 +172,14 @@ class IncrementalIndexer:
         store: VectorStore,
         collection: str = "",
     ) -> None:
+        self._state = state
+        self._source = source
+        self._parser = parser
+        self._chunker = chunker
+        self._extractor = extractor
+        self._embedder = embedder
+        self._store = store
+        self._collection = collection
         self._state = state
         self._source = source
         self._parser = parser
@@ -200,6 +238,117 @@ class IncrementalIndexer:
         finally:
             if col_lock is not None:
                 self._state.release_collection_lock(col_lock)
+
+    # -- janitor (§10.5, edges 7.10/7.11) --------------------------------------
+
+    async def reconcile(self, *, stale_timeout_s: float = _STALE_TIMEOUT_S) -> JanitorReport:
+        """The janitor pass: store ids vs manifest chunk ids → delete orphans, backfill
+        missing vectors by rebuilding the document from its manifest row (re-read via the
+        source; recorded parser/chunker versions are advisory — the CONFIGURED stages do the
+        rebuild, counted as ``version_fallbacks``), and roll back stale ``in_progress`` saga
+        rows. Fresh in-flight rows are left alone (§10.4). The manifest row is replaced with
+        what the rebuild actually produced, so the manifest stays the source of truth."""
+        holder = uuid.uuid4().hex
+        col_lock = (
+            self._state.acquire_collection_lock(self._collection, holder)
+            if self._collection
+            else None
+        )
+        try:
+            report = JanitorReport()
+            store_ids = await self._all_store_ids()
+            manifest_ids: set[str] = set()
+            for doc_id in self._state.all_doc_ids():
+                manifest_ids.update(
+                    ref.chunk_id for ref in self._state.chunk_index(doc_id).values()
+                )
+            orphans = [cid for cid in store_ids if cid not in manifest_ids]
+            if orphans:
+                await self._store.delete(orphans)
+                report.orphans_deleted = len(orphans)
+            store_id_set = set(store_ids)
+            for doc_id in self._state.all_doc_ids():
+                record = self._state.get(doc_id)
+                if record is None or record.status == "in_progress":
+                    continue  # a live saga run owns it — never race it (§10.4)
+                missing = [cid for cid in record.chunk_ids if cid not in store_id_set]
+                if missing:
+                    await self._backfill_doc(record, report)
+            # Stale saga rows: roll them back (vectors + chunk rows + manifest row) — the next
+            # sync re-ingests the content cleanly; a partial crash row cannot be trusted.
+            for row in self._state.find_stale_in_progress(stale_timeout_s):
+                if row.chunk_ids:
+                    await self._store.delete(row.chunk_ids)
+                    report.stale_vectors_removed += len(row.chunk_ids)
+                self._state.delete_doc(row.doc_id)
+                report.stale_repaired += 1
+            return report
+        finally:
+            if col_lock is not None:
+                self._state.release_collection_lock(col_lock)
+
+    async def _all_store_ids(self) -> list[str]:
+        ids: list[str] = []
+        offset: str | None = None
+        while True:
+            page, nxt = await self._store.list_ids(_PAGE_SIZE, offset)
+            ids.extend(page)
+            if nxt is None:
+                return ids
+            offset = nxt
+
+    async def _backfill_doc(self, record: DocumentRecord, report: JanitorReport) -> None:
+        """Rebuild one manifest doc's vectors with the configured stages (§10.6 backfill)."""
+        if (
+            record.parser_version != self._parser.parser_version
+            or record.chunker_version != self._chunker.strategy_version
+        ):
+            report.version_fallbacks += 1
+        ref = DocumentRef(
+            doc_id=record.doc_id,
+            path=record.path,
+            size=record.size,
+            mtime=record.mtime,
+            ctime=0.0,
+            content_hash=record.content_hash,
+        )
+        try:
+            chunks, meta = self._build(ref, record.doc_id)
+            if not chunks:
+                report.errors.append(f"{ref.path}: backfill produced no chunks")
+                return
+            vectors = await self._embedder.embed([c.text for c in chunks])
+            ready = [
+                Vector(
+                    chunk_id=c.chunk_id,
+                    values=v.values,
+                    embed_dims=v.embed_dims,
+                    embed_model=v.embed_model,
+                )
+                for c, v in zip(chunks, vectors, strict=True)
+            ]
+            await self._store.upsert(ready, [self._payload(c, ref) for c in chunks])
+            # Manifest becomes what the rebuild actually produced (versions included).
+            with self._state.transaction():
+                self._state.replace_chunks(
+                    record.doc_id, [ChunkRef(c.pos_key, c.chunk_id, c.content_hash) for c in chunks]
+                )
+                self._state.upsert_doc(
+                    replace(
+                        record,
+                        metadata_hash=_meta_hash(meta),
+                        updated_at=datetime.now(UTC).isoformat(),
+                        chunk_ids=[c.chunk_id for c in chunks],
+                        parser_version=self._parser.parser_version,
+                        chunker_version=self._chunker.strategy_version,
+                        embed_model=self._embedder.model_version,
+                        embed_dims=self._embedder.dim,
+                    )
+                )
+            report.backfilled_docs += 1
+            report.backfilled_vectors += len(ready)
+        except Exception as exc:
+            report.errors.append(f"{ref.path}: backfill failed: {exc}")
 
     # -- per-document processing ----------------------------------------------
 
@@ -370,9 +519,7 @@ class IncrementalIndexer:
             doc_id=doc_id,
             path=ref.path,
             content_hash=ref.content_hash,
-            metadata_hash=hashlib.sha256(
-                json.dumps(meta, sort_keys=True, default=str).encode("utf-8")
-            ).hexdigest(),
+            metadata_hash=_meta_hash(meta),
             status=status,
             updated_at=datetime.now(UTC).isoformat(),
             chunk_ids=chunk_ids if chunk_ids is not None else [c.chunk_id for c in chunks],
