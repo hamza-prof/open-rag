@@ -215,11 +215,18 @@ class IncrementalIndexer:
                 )
             report = SyncReport()
             pending_removals: list[str] = []  # chunk ids whose vectors go, deletions-phase last
-            for action in [*result.added, *result.modified]:
+            # §10.4 restart-retry: an unchanged-by-hash doc whose saga row is still
+            # in_progress is a crashed run — retry it to completion instead of skipping it.
+            retriable = [
+                a
+                for a in result.unchanged
+                if a.record is not None and a.record.status == "in_progress"
+            ]
+            for action in [*result.added, *result.modified, *retriable]:
                 await self._sync_document(action, report, pending_removals)
             for action in result.moved:
                 await self._move_document(action, report)
-            self._reconcile_unchanged(result.unchanged, report)
+            self._reconcile_unchanged([a for a in result.unchanged if a not in retriable], report)
             # Deletion phase runs LAST (§10.4) — searches never see a gap mid-run.
             for action in result.deleted:
                 assert action.record is not None  # deleted actions always carry the stale row
@@ -372,14 +379,22 @@ class IncrementalIndexer:
         try:
             # Re-check after the lock (§10.6): the ref-holder may have committed this content.
             current = self._state.get_by_path(action.ref.path)
-            if current is not None and current.content_hash == action.ref.content_hash:
+            if (
+                current is not None
+                and current.content_hash == action.ref.content_hash
+                and current.status == "committed"
+            ):
+                # §10.4 restart-retry: hash matches but the row is still in_progress =
+                # a crashed run; fall through and let _index_document retry it.
                 self._reconcile_paths(current, action.ref)
                 report.unchanged += 1
                 return
             prev = self._state.get(doc_id)
             try:
                 await self._index_document(action, doc_id, prev, report, pending_removals)
-                if action.classification == "added":
+                if action.classification in ("added", "unchanged"):
+                    # "unchanged" reaching here is the §10.4 crash-retry — it completes an
+                    # ingest that never committed, so the user-visible count is added.
                     report.added += 1
                 else:
                     report.modified += 1

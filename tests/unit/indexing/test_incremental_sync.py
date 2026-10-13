@@ -354,3 +354,27 @@ async def test_reordered_chunks_metadata_only(state) -> None:
     mapping = {crr.chunk_id: pos for pos, crr in after.items()}
     for cid, (_, payload) in s2._points.items():
         assert payload["pos_key"] == mapping[cid]
+
+
+class _BoomEmbedder(FakeEmbedder):
+    """The embed call dies — simulating a crash after the in_progress row is written (7.12)."""
+
+    async def embed(self, texts: list[str]) -> list[Vector]:
+        raise RuntimeError("embed endpoint down")
+
+
+async def test_crashed_doc_reingested_on_retry(state) -> None:
+    # Edge 7.12 — the saga's restart-retry: a run that dies after in_progress leaves the row
+    # pending; the next healthy sync retries it to completion instead of calling it unchanged.
+    s = _CountingStore(FakeStoreConfig())
+    report1, _, _s = await _run(
+        state, [_spec("d", "/d/d.md")], embedder=_BoomEmbedder(FakeEmbedderConfig(dim=2)), store=s
+    )
+    assert report1.errors  # the crash surfaced, nothing committed
+    assert state.get(_uid("d")).status == "in_progress"
+    assert not _point_ids(s)  # no vectors from the crashed run
+    report2, _e2, _s2 = await _run(state, [_spec("d", "/d/d.md")], store=s)
+    assert report2.added == 1  # the retry completes the ingest
+    rec = state.get(_uid("d"))
+    assert rec.status == "committed"
+    assert sorted(_point_ids(s)) == sorted(rec.chunk_ids)
