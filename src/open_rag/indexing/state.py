@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import struct
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -24,7 +25,42 @@ from open_rag.interfaces.state import StateStore
 
 __all__ = ["SQLiteStateStore"]
 
+
+def _vector_to_blob(values: list[float]) -> bytes:
+    """float64 big-endian... platform-float packing — exact round-trip, simple swap-in."""
+    return struct.pack(f"{len(values)}d", *values)
+
+
+def _blob_to_vector(blob: bytes) -> list[float]:
+    n = len(blob) // 8
+    return list(struct.unpack(f"{n}d", blob))
+
+
+class _SQLiteEmbeddingCache:
+    """Async adapter over ``cache_get``/``cache_put`` — satisfies ``EmbeddingCache`` (edge 5.8).
+
+    # ponytail: the calls are sync (a sqlite connection is single-threaded and these are
+    # single-row µs ops); a thread hand-off would break the connection's thread affinity and
+    # race the txn re-entrancy counter. Add to_thread + a serialized writer if a hot cache
+    # ever stalls the event loop.
+    """
+
+    def __init__(self, store: SQLiteStateStore) -> None:
+        self._store = store
+
+    async def get(self, model_version: str, content_hash: str) -> list[float] | None:
+        return self._store.cache_get(model_version, content_hash)
+
+    async def put(self, model_version: str, content_hash: str, values: list[float]) -> None:
+        self._store.cache_put(model_version, content_hash, values)
+
 _SCHEMA = """
+CREATE TABLE IF NOT EXISTS embeddings (
+    model_version TEXT   NOT NULL,
+    content_hash  TEXT   NOT NULL,
+    vector        BLOB   NOT NULL,
+    PRIMARY KEY (model_version, content_hash)
+);
 CREATE TABLE IF NOT EXISTS documents (
     doc_id            TEXT PRIMARY KEY,
     path              TEXT NOT NULL,
@@ -203,6 +239,29 @@ class SQLiteStateStore(StateStore):
     def remove_path(self, doc_id: str, path: str) -> None:
         with self.transaction():
             self._conn.execute("DELETE FROM doc_paths WHERE path=? AND doc_id=?", (path, doc_id))
+
+    # -- embedding cache (edge 5.8 backend) ------------------------------------
+
+    def embedding_cache(self) -> _SQLiteEmbeddingCache:
+        """The adapter that satisfies the runtime-checkable ``EmbeddingCache`` protocol
+        (``embedders.base``) — pass it as an embedder's ``cache=`` kwarg."""
+        return _SQLiteEmbeddingCache(self)
+
+    def cache_get(self, model_version: str, content_hash: str) -> list[float] | None:
+        row = self._conn.execute(
+            "SELECT vector FROM embeddings WHERE model_version=? AND content_hash=?",
+            (model_version, content_hash),
+        ).fetchone()
+        return _blob_to_vector(row[0]) if row else None
+
+    def cache_put(self, model_version: str, content_hash: str, values: list[float]) -> None:
+        with self.transaction():
+            self._conn.execute(
+                "INSERT INTO embeddings (model_version, content_hash, vector) VALUES (?,?,?)"
+                " ON CONFLICT(model_version, content_hash)"
+                " DO UPDATE SET vector=excluded.vector",
+                (model_version, content_hash, _vector_to_blob(values)),
+            )
 
     # -- row codec ------------------------------------------------------------
 
