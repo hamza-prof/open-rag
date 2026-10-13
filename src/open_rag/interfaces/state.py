@@ -1,0 +1,136 @@
+"""StateStore interface — the durable ingestion manifest (impl-plan §10.3).
+
+The StateStore is a **transactional key-value document manifest**, not a general DB: it owns
+
+- the per-document row (``DocumentRecord``): identity, content hash, saga status, chunk ids;
+- the positional chunk index per document (what ``diff_chunk_sets`` reads);
+- the path → doc_id mapping (content-addressed ids are path-decoupled; refcounted for 7.6);
+- locks (per-doc 7.8, per-collection single-writer 7.14) with TTL leases;
+- the embedding cache (``embeddings`` table, edge 5.8); added in M10 Task 3.
+
+Methods are **sync**: sqlite3 over a local WAL file is microsecond-scale, and the indexer drives
+everything from a single event loop. The cache adapter is the only async member (it must satisfy
+the runtime-checkable ``EmbeddingCache`` protocol the embedders are built with).
+
+Phase 1 ships ``SQLiteStateStore``; Postgres later is a backend swap behind this ABC. The manifest
+is the source of truth — vectors are derived — so every write is transactional and a rollback
+must leave zero partial state.
+"""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from contextlib import AbstractContextManager
+from typing import Protocol, runtime_checkable
+
+from open_rag.core import DocumentRecord
+from open_rag.indexing.diff import ChunkRef
+from open_rag.interfaces._abc import enforce_overrides
+
+__all__ = ["StateStore", "StateStoreProtocol"]
+
+
+class StateStore(ABC):
+    """Internal ABC for state stores. Built-in implementations subclass this."""
+
+    # -- documents ------------------------------------------------------------
+
+    @abstractmethod
+    def get(self, doc_id: str) -> DocumentRecord | None:
+        """The manifest row for ``doc_id``, or ``None``."""
+
+    @abstractmethod
+    def get_by_path(self, path: str) -> DocumentRecord | None:
+        """The manifest row currently mapped to ``path``, or ``None``."""
+
+    @abstractmethod
+    def all_doc_ids(self) -> list[str]:
+        """Every doc_id in the manifest."""
+
+    @abstractmethod
+    def all_doc_ids_not_in(self, keep: list[str]) -> list[str]:
+        """Manifest doc_ids absent from ``keep`` (empty ``keep`` -> the whole index)."""
+
+    @abstractmethod
+    def upsert_doc(self, record: DocumentRecord) -> None:
+        """Insert or overwrite the row by ``doc_id`` (saga status transitions included)."""
+
+    @abstractmethod
+    def delete_doc(self, doc_id: str) -> None:
+        """Remove the row + its chunk rows + its path rows. Missing id = no-op."""
+
+    # -- chunk index ----------------------------------------------------------
+
+    @abstractmethod
+    def replace_chunks(self, doc_id: str, chunks: list[ChunkRef]) -> None:
+        """Atomically replace a doc's chunk rows (the second sync's diff input)."""
+
+    @abstractmethod
+    def chunk_index(self, doc_id: str) -> dict[str, ChunkRef]:
+        """The doc's chunk index: ``pos_key -> ChunkRef``; ``{}`` for an unknown doc."""
+
+    # -- path mapping (edge 7.6 refcounting) ----------------------------------
+
+    @abstractmethod
+    def add_path(self, doc_id: str, path: str) -> None:
+        """Register a path→doc_id row (same content at another path)."""
+
+    @abstractmethod
+    def remove_path(self, doc_id: str, path: str) -> None:
+        """Drop one path row. Dropping the last one is the caller's delete decision."""
+
+    # -- transactions ---------------------------------------------------------
+
+    @abstractmethod
+    def transaction(self) -> AbstractContextManager[None]:
+        """All writes inside ``with`` are one SQLite transaction; an exception rolls back."""
+
+    def close(self) -> None:  # noqa: B027 - optional teardown hook, not an abstract requirement
+        """Release the backing connection (the concrete impl owns the real teardown)."""
+
+    def __init_subclass__(cls, **kwargs: object) -> None:
+        super().__init_subclass__(**kwargs)
+        enforce_overrides(
+            cls,
+            StateStore,
+            (
+                "get",
+                "get_by_path",
+                "all_doc_ids",
+                "all_doc_ids_not_in",
+                "upsert_doc",
+                "delete_doc",
+                "replace_chunks",
+                "chunk_index",
+                "add_path",
+                "remove_path",
+                "transaction",
+            ),
+        )
+
+
+@runtime_checkable
+class StateStoreProtocol(Protocol):
+    """Public structural protocol — third-party backends satisfy this without importing the ABC."""
+
+    def get(self, doc_id: str) -> DocumentRecord | None: ...
+
+    def get_by_path(self, path: str) -> DocumentRecord | None: ...
+
+    def all_doc_ids(self) -> list[str]: ...
+
+    def all_doc_ids_not_in(self, keep: list[str]) -> list[str]: ...
+
+    def upsert_doc(self, record: DocumentRecord) -> None: ...
+
+    def delete_doc(self, doc_id: str) -> None: ...
+
+    def replace_chunks(self, doc_id: str, chunks: list[ChunkRef]) -> None: ...
+
+    def chunk_index(self, doc_id: str) -> dict[str, ChunkRef]: ...
+
+    def add_path(self, doc_id: str, path: str) -> None: ...
+
+    def remove_path(self, doc_id: str, path: str) -> None: ...
+
+    def transaction(self) -> AbstractContextManager[None]: ...

@@ -178,7 +178,10 @@ class DocumentRecord:
     """A StateStore manifest row (plan.md M2 ``Record`` renamed; avoids §4 ``Record`` collision).
 
     ``updated_at`` is an ISO-8601 *string* (impl-plan §4: datetimes via ``.isoformat()``) so
-    the codec stays trivial. Expanded by the indexer in M10.
+    the codec stays trivial. ``chunk_ids`` are canonical (doc-namespaced) chunk ids — they feed
+    the vector-store ``delete`` (which maps to point ids per backend). The provenance columns
+    (parser/chunker versions, embed model/dims, ingest generation) exist so M10's janitor can
+    rebuild/verify without re-deriving anything.
     """
 
     doc_id: str
@@ -189,6 +192,13 @@ class DocumentRecord:
     updated_at: str
     chunk_ids: list[str] = field(default_factory=list)
     vector_ids: list[str] = field(default_factory=list)
+    mtime: float = 0.0
+    size: int = 0
+    parser_version: str = ""
+    chunker_version: str = ""
+    embed_model: str = ""
+    embed_dims: int = 0
+    ingest_generation: int = 0
 
 
 @dataclass(frozen=True, slots=True)
