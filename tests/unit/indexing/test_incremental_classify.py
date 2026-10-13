@@ -136,6 +136,13 @@ async def test_empty_incoming_refused(state) -> None:
     assert state.get(_uid("a")).content_hash == _hash("a")
 
 
+async def test_empty_fresh_corpus_runs_clean(state) -> None:
+    # Edge 7.13 nuance — an empty listing over an EMPTY manifest is a clean zero-count
+    # pass, never the refuse-to-wipe error (there is nothing to wipe; M16 pins this).
+    report = await _indexer(state, FakeSource(FakeSourceConfig(docs=[]))).sync()
+    assert (report.added, report.modified, report.unchanged, report.deleted) == (0, 0, 0, 0)
+
+
 async def test_large_deletion_refused_unless_allowed(state) -> None:
     # Edge 7.13 — deleting more than half the manifest needs the explicit allow_wipe opt-in.
     _seed_manifest(state, ("a", "/d/a.md"), ("b", "/d/b.md"), ("c", "/d/c.md"), ("d", "/d/d.md"))

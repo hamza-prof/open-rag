@@ -210,13 +210,18 @@ def state(tmp_path: Path) -> SQLiteStateStore:
 async def test_incremental_unchanged_noop(state) -> None:
     # Edge 7.1 DEFINING — run 2 over identical files: zero embed calls, zero store writes.
     docs = [_spec("one\n\ntwo\n\nthree", "/d/a.md"), _spec("four", "/d/b.md")]
-    first, _e1, _s1 = await _run(state, docs)
-    assert (first.added, first.embedded, first.upserted) == (2, 4, 4)
-    second, e2, s2 = await _run(state, docs)
-    assert second.unchanged == 2
-    assert (second.embedded, second.upserted, second.removed_vectors) == (0, 0, 0)
-    assert e2.wire == [] and s2.upsert_calls == 0 and s2.set_payload_calls == 0
-    assert s2.delete_calls == 0
+    s = _CountingStore(FakeStoreConfig())  # shared across runs — sync now self-heals a
+    first, _e1, _s1 = await _run(state, docs, store=s)  # lost store, so "no-op" is only
+    assert (first.added, first.embedded, first.upserted) == (2, 4, 4)  # provable against
+    second, e2, s2 = await _run(state, docs, store=s)  # the SAME (intact) store instance
+    before = (s.upsert_calls, s.set_payload_calls, s.delete_calls, len(e2.wire))  # snapshot
+    assert second.unchanged == 2 and (second.embedded, second.upserted, second.removed_vectors) == (
+        0,
+        0,
+        0,
+    )
+    assert e2.wire == []
+    assert (s.upsert_calls, s.set_payload_calls, s.delete_calls) == before[:3]
 
 
 async def test_modified_fewer_chunks(state) -> None:
@@ -361,6 +366,67 @@ class _BoomEmbedder(FakeEmbedder):
 
     async def embed(self, texts: list[str]) -> list[Vector]:
         raise RuntimeError("embed endpoint down")
+
+
+class _SpyState:
+    """SQLiteStateStore that counts collection-lock leases extended (the heartbeat)."""
+
+    def __init__(self, inner: SQLiteStateStore) -> None:
+        self._inner = inner
+        self.extended = 0
+
+    def extend_collection_lock(self, lock, ttl: float):
+        self.extended += 1
+        return self._inner.extend_collection_lock(lock, ttl)
+
+    def __getattr__(self, name: str):  # everything else goes straight to the store
+        return getattr(self._inner, name)
+
+
+async def test_crash_keeps_previous_generation_vectors(state) -> None:
+    # An aborted saga must not destroy the previous generation's vectors: a doc's removal
+    # set only ever runs after that doc's saga commits (the §10.4 retry contract).
+    s = _CountingStore(FakeStoreConfig())
+    await _run(state, [_spec("a\n\nb\n\nc", "/d/a.md")], store=s)
+    crash, _, _ = await _run(
+        state,
+        [_spec("a\n\nB\n\nc", "/d/a.md")],
+        embedder=_BoomEmbedder(FakeEmbedderConfig(dim=2)),
+        store=s,
+    )
+    assert crash.errors and state.get(_uid("a\n\nb\n\nc")).status == "in_progress"
+    assert len(_point_ids(s)) == 3  # RED: the displaced 'b' vector is deleted today
+    # the operator reverts the file; the next pass converges without any vector loss
+    await _run(state, [_spec("a\n\nb\n\nc", "/d/a.md")], store=s)
+    rec = state.get_by_path("/d/a.md")
+    assert rec.status == "committed"
+    assert sorted(_point_ids(s)) == sorted(rec.chunk_ids)
+
+
+async def test_sync_repairs_missing_vectors_at_run_end(state) -> None:
+    # sync ends with the janitor pass (§10 flow): vectors the store lost come back from
+    # the manifest in the same pass that notices them.
+    s = _CountingStore(FakeStoreConfig())
+    docs = [_spec("one\n\ntwo", "/d/a.md"), _spec("b", "/d/b.md")]
+    await _run(state, docs, store=s)
+    s._points.clear()
+    heal, _e, _s = await _run(state, docs, store=s)
+    assert heal.unchanged == 2
+    manifest_ids: set[str] = set()
+    for doc_id in state.all_doc_ids():
+        rec = state.get(doc_id)
+        assert rec is not None
+        manifest_ids.update(rec.chunk_ids)
+    assert sorted(_point_ids(s)) == sorted(manifest_ids)
+
+
+async def test_lease_extended_every_doc_boundary(state) -> None:
+    # Edge 7.14 hardened — the single-writer lease is renewed as sync works (a long run
+    # must never lose it and let a second runner in).
+    spy = _SpyState(state)
+    docs = [_spec("a\n\nb", "/d/a.md"), _spec("b", "/d/b.md")]
+    await _run(spy, docs)
+    assert spy.extended == 2  # one renewal per processed doc
 
 
 async def test_crashed_doc_reingested_on_retry(state) -> None:

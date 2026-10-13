@@ -38,7 +38,7 @@ from open_rag.interfaces.embedder import Embedder
 from open_rag.interfaces.metadata import MetadataExtractor
 from open_rag.interfaces.parser import Parser
 from open_rag.interfaces.source import DocumentSource
-from open_rag.interfaces.state import StateStore
+from open_rag.interfaces.state import DEFAULT_LOCK_TTL_S, CollectionLock, StateStore
 from open_rag.interfaces.store import VectorStore
 
 __all__ = [
@@ -189,6 +189,12 @@ class IncrementalIndexer:
         self._store = store
         self._collection = collection
 
+    def _heartbeat(self, col_lock: CollectionLock | None) -> CollectionLock | None:
+        """Renew the collection lease (a long sync/backfill must never lose it — 7.14)."""
+        if col_lock is None:
+            return None
+        return self._state.extend_collection_lock(col_lock, DEFAULT_LOCK_TTL_S)
+
     async def sync(self, allow_wipe: bool = False) -> SyncReport:
         """One incremental pass. See module docstring for the flow and guard semantics."""
         holder = uuid.uuid4().hex
@@ -202,12 +208,13 @@ class IncrementalIndexer:
             listed = [ref async for ref in self._source.list_documents()]
             result = classify_docs(listed, self._state)
             # Edge 7.13 — refuse to wipe: empty listing, or a deletion over half the manifest.
-            if not listed and not allow_wipe:
+            # A listing over an EMPTY manifest is a clean zero-count pass (nothing to wipe).
+            total = len(self._state.all_doc_ids())
+            if not listed and not allow_wipe and total:
                 raise LargeDeletionRefusedError(
                     "incoming listing is empty — refusing to wipe the index;"
                     " pass allow_wipe=True to force it"
                 )
-            total = len(self._state.all_doc_ids())
             if result.deleted and not allow_wipe and len(result.deleted) * 2 > total:
                 raise LargeDeletionRefusedError(
                     f"{len(result.deleted)}/{total} manifest docs would be deleted (over 50%)"
@@ -224,8 +231,10 @@ class IncrementalIndexer:
             ]
             for action in [*result.added, *result.modified, *retriable]:
                 await self._sync_document(action, report, pending_removals)
+                col_lock = self._heartbeat(col_lock)
             for action in result.moved:
                 await self._move_document(action, report)
+                col_lock = self._heartbeat(col_lock)
             self._reconcile_unchanged([a for a in result.unchanged if a not in retriable], report)
             # Deletion phase runs LAST (§10.4) — searches never see a gap mid-run.
             for action in result.deleted:
@@ -238,9 +247,14 @@ class IncrementalIndexer:
                     report.removed_vectors += len(current.chunk_ids)
                 self._state.delete_doc(current.doc_id)
                 report.deleted += 1
+                col_lock = self._heartbeat(col_lock)
             if pending_removals:
                 await self._store.delete(pending_removals)
                 report.removed_vectors += len(pending_removals)
+            # §10 flow — every sync ends with the janitor pass: orphans deleted, missing
+            # vectors backfilled from the manifest, stale sagas rolled back (self-healing;
+            # backfills are not counted in this SyncReport — M11's report wiring surfaces them).
+            report.errors.extend((await self._janitor_pass(col_lock=col_lock)).errors)
             return report
         finally:
             if col_lock is not None:
@@ -254,7 +268,8 @@ class IncrementalIndexer:
         source; recorded parser/chunker versions are advisory — the CONFIGURED stages do the
         rebuild, counted as ``version_fallbacks``), and roll back stale ``in_progress`` saga
         rows. Fresh in-flight rows are left alone (§10.4). The manifest row is replaced with
-        what the rebuild actually produced, so the manifest stays the source of truth."""
+        what the rebuild actually produced, so the manifest stays the source of truth. Also runs
+        lockless at the end of every ``sync`` (via ``_janitor_pass``)."""
         holder = uuid.uuid4().hex
         col_lock = (
             self._state.acquire_collection_lock(self._collection, holder)
@@ -262,37 +277,43 @@ class IncrementalIndexer:
             else None
         )
         try:
-            report = JanitorReport()
-            store_ids = await self._all_store_ids()
-            manifest_ids: set[str] = set()
-            for doc_id in self._state.all_doc_ids():
-                manifest_ids.update(
-                    ref.chunk_id for ref in self._state.chunk_index(doc_id).values()
-                )
-            orphans = [cid for cid in store_ids if cid not in manifest_ids]
-            if orphans:
-                await self._store.delete(orphans)
-                report.orphans_deleted = len(orphans)
-            store_id_set = set(store_ids)
-            for doc_id in self._state.all_doc_ids():
-                record = self._state.get(doc_id)
-                if record is None or record.status == "in_progress":
-                    continue  # a live saga run owns it — never race it (§10.4)
-                missing = [cid for cid in record.chunk_ids if cid not in store_id_set]
-                if missing:
-                    await self._backfill_doc(record, report)
-            # Stale saga rows: roll them back (vectors + chunk rows + manifest row) — the next
-            # sync re-ingests the content cleanly; a partial crash row cannot be trusted.
-            for row in self._state.find_stale_in_progress(stale_timeout_s):
-                if row.chunk_ids:
-                    await self._store.delete(row.chunk_ids)
-                    report.stale_vectors_removed += len(row.chunk_ids)
-                self._state.delete_doc(row.doc_id)
-                report.stale_repaired += 1
-            return report
+            return await self._janitor_pass(col_lock=col_lock, stale_timeout_s=stale_timeout_s)
         finally:
             if col_lock is not None:
                 self._state.release_collection_lock(col_lock)
+
+    async def _janitor_pass(
+        self, *, col_lock: CollectionLock | None, stale_timeout_s: float = _STALE_TIMEOUT_S
+    ) -> JanitorReport:
+        """The janitor's work WITHOUT the collection lock (the caller holds it — its own
+        :meth:`reconcile`, or a ``sync`` that is already the single writer)."""
+        report = JanitorReport()
+        store_ids = await self._all_store_ids()
+        manifest_ids: set[str] = set()
+        for doc_id in self._state.all_doc_ids():
+            manifest_ids.update(ref.chunk_id for ref in self._state.chunk_index(doc_id).values())
+        orphans = [cid for cid in store_ids if cid not in manifest_ids]
+        if orphans:
+            await self._store.delete(orphans)
+            report.orphans_deleted = len(orphans)
+        store_id_set = set(store_ids)
+        for doc_id in self._state.all_doc_ids():
+            record = self._state.get(doc_id)
+            if record is None or record.status == "in_progress":
+                continue  # a live saga run owns it — never race it (§10.4)
+            missing = [cid for cid in record.chunk_ids if cid not in store_id_set]
+            if missing:
+                await self._backfill_doc(record, report)
+                col_lock = self._heartbeat(col_lock)
+        # Stale saga rows: roll them back (vectors + chunk rows + manifest row) — the next
+        # sync re-ingests the content cleanly; a partial crash row cannot be trusted.
+        for row in self._state.find_stale_in_progress(stale_timeout_s):
+            if row.chunk_ids:
+                await self._store.delete(row.chunk_ids)
+                report.stale_vectors_removed += len(row.chunk_ids)
+            self._state.delete_doc(row.doc_id)
+            report.stale_repaired += 1
+        return report
 
     async def _all_store_ids(self) -> list[str]:
         ids: list[str] = []
@@ -435,7 +456,7 @@ class IncrementalIndexer:
         # derived from the identity sets directly, deduped + sorted for determinism.)
         old_ids = {ref.chunk_id for ref in old_index.values()}
         new_ids = {ref.chunk_id for ref in new_index.values()}
-        pending_removals.extend(sorted(old_ids - new_ids))
+        removals = sorted(old_ids - new_ids)
         # Re-embed ONLY added + changed chunks; removed vectors delete at the end (§10.4).
         to_embed = [*d.added.values(), *[pair.new for pair in d.changed.values()]]
         chunk_by_pos = {c.pos_key: c for c in chunks}
@@ -464,6 +485,9 @@ class IncrementalIndexer:
             self._state.upsert_doc(
                 self._record_for(ref, doc_id, chunks, meta, status="committed", prev=prev)
             )
+        # The old generation's vectors are only disposable once the saga committed (§10.4
+        # retry contract): an aborted ingest must never have deleted the recoverable state.
+        pending_removals.extend(removals)
 
     async def _move_document(self, action: DocAction, report: SyncReport) -> None:
         ref, old = action.ref, action.record
