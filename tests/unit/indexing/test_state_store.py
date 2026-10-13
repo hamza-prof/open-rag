@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from open_rag.core import DocumentRecord
 from open_rag.indexing.diff import ChunkRef
 from open_rag.indexing.state import SQLiteStateStore
@@ -18,6 +20,7 @@ def make_record(
     path: str = "/tmp/doc.md",
     status: str = "committed",
     chunk_ids: list[str] | None = None,
+    updated_at: str = "2026-10-14T00:00:00",
 ) -> DocumentRecord:
     return DocumentRecord(
         doc_id=doc_id,
@@ -25,7 +28,7 @@ def make_record(
         content_hash=f"hash-{doc_id}",
         metadata_hash=f"mhash-{doc_id}",
         status=status,  # type: ignore[arg-type]
-        updated_at="2026-10-14T00:00:00",
+        updated_at=updated_at,
         chunk_ids=chunk_ids or [],
     )
 
@@ -79,5 +82,116 @@ def test_wal_sidecar_files_live_next_to_db(tmp_path) -> None:
     try:
         store.upsert_doc(make_record())
         assert (tmp_path / "state.db-wal").exists()
+    finally:
+        store.close()
+
+
+# -- Task 4: saga (7.12) + per-doc lock (7.8) ---------------------------------------------
+
+
+def test_saga_in_progress_to_committed(tmp_path) -> None:
+    # The saga is manifest status transitions: mark in_progress BEFORE touching vectors,
+    # commit (with the new chunk ids) only after the store writes succeeded.
+    from datetime import UTC, datetime
+
+    store = make_store(tmp_path / "state.db")
+    try:
+        started = make_record(status="in_progress", updated_at=datetime.now(UTC).isoformat())
+        store.upsert_doc(started)
+        assert store.get("d-1").status == "in_progress"
+
+        done = make_record(status="committed", chunk_ids=["sv::d-1::x"])
+        store.upsert_doc(done)
+        assert store.get("d-1").status == "committed"
+        assert store.get("d-1").chunk_ids == ["sv::d-1::x"]
+    finally:
+        store.close()
+
+
+def test_saga_rollback_reverts_status(tmp_path) -> None:
+    # A re-ingest of a committed doc bumps it to in_progress, then the run fails -> rollback
+    # must revert the whole row: still the previous committed record with its old chunk ids.
+    store = make_store(tmp_path / "state.db")
+    try:
+        store.upsert_doc(make_record(chunk_ids=["sv::d-1::old"]))
+        bumped = make_record(status="in_progress", chunk_ids=[], updated_at="2026-10-13T00:00:00")
+        with pytest.raises(RuntimeError), store.transaction():  # store write fails inside txn
+            store.upsert_doc(bumped)
+            raise RuntimeError("vector upsert exploded")
+        assert store.get("d-1") == make_record(chunk_ids=["sv::d-1::old"])
+    finally:
+        store.close()
+
+
+def test_stale_in_progress_found_by_timeout(tmp_path) -> None:
+    # Crash recovery: an in_progress row older than the timeout is dead-run evidence; a fresh
+    # one and a committed one are not.
+    from datetime import UTC, datetime
+
+    store = make_store(tmp_path / "state.db")
+    try:
+        store.upsert_doc(
+            make_record("d-old", status="in_progress", updated_at="2020-01-01T00:00:00")
+        )
+        store.upsert_doc(
+            make_record(
+                "d-fresh",
+                status="in_progress",
+                updated_at=datetime.now(UTC).isoformat(),
+            )
+        )
+        store.upsert_doc(make_record("d-done", status="committed"))
+        found = [r.doc_id for r in store.find_stale_in_progress(timeout=3600.0)]
+        assert found == ["d-old"]
+    finally:
+        store.close()
+
+
+def test_acquire_doc_lock_serializes(tmp_path) -> None:
+    from open_rag.indexing._errors import StateLockHeldError
+
+    store = make_store(tmp_path / "state.db")
+    try:
+        lock = store.acquire_doc_lock("d-1", "runner-a", ttl=60.0)
+        assert lock.doc_id == "d-1" and lock.owner == "runner-a"
+        with pytest.raises(StateLockHeldError, match="d-1"):
+            store.acquire_doc_lock("d-1", "runner-b", ttl=60.0)
+    finally:
+        store.close()
+
+
+def test_doc_lock_ttl_steal(tmp_path) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from open_rag.indexing._errors import StateLockHeldError
+
+    store = make_store(tmp_path / "state.db")
+    try:
+        # First acquisition is live -> refusal...
+        store.acquire_doc_lock("d-1", "runner-a", ttl=60.0)
+        with pytest.raises(StateLockHeldError):
+            store.acquire_doc_lock("d-1", "runner-b", ttl=60.0)
+        # ...simulate the holder's death by backdating the lease -> the steal succeeds.
+        expired = datetime.now(UTC) - timedelta(seconds=1)
+        store._conn.execute(
+            "UPDATE doc_locks SET expires_at=? WHERE doc_id=?", (expired.timestamp(), "d-1")
+        )
+        lock = store.acquire_doc_lock("d-1", "runner-b", ttl=60.0)
+        assert lock.owner == "runner-b"
+    finally:
+        store.close()
+
+
+def test_release_doc_lock_allows_reacquire(tmp_path) -> None:
+
+    store = make_store(tmp_path / "state.db")
+    try:
+        lock = store.acquire_doc_lock("d-1", "runner-a", ttl=60.0)
+        store.release_doc_lock(lock)
+        # A different owner takes it immediately...
+        store.acquire_doc_lock("d-1", "runner-b", ttl=60.0)
+        # ...and a stale holder cannot resurrect ownership by releasing again.
+        store.release_doc_lock(lock)
+        assert store._conn.execute("SELECT COUNT(*) FROM doc_locks").fetchone()[0] == 1
     finally:
         store.close()

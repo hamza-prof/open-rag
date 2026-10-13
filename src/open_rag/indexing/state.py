@@ -14,14 +14,18 @@ from __future__ import annotations
 import json
 import sqlite3
 import struct
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import UTC, timedelta
+from datetime import datetime as _dt
 from pathlib import Path
 from typing import Any
 
 from open_rag.core import DocumentRecord
+from open_rag.indexing._errors import StateLockHeldError
 from open_rag.indexing.diff import ChunkRef
-from open_rag.interfaces.state import StateStore
+from open_rag.interfaces.state import DEFAULT_LOCK_TTL_S, DocLock, StateStore
 
 __all__ = ["SQLiteStateStore"]
 
@@ -54,6 +58,7 @@ class _SQLiteEmbeddingCache:
     async def put(self, model_version: str, content_hash: str, values: list[float]) -> None:
         self._store.cache_put(model_version, content_hash, values)
 
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS embeddings (
     model_version TEXT   NOT NULL,
@@ -83,6 +88,12 @@ CREATE TABLE IF NOT EXISTS doc_paths (
     updated_at TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS doc_paths_doc ON doc_paths(doc_id);
+CREATE TABLE IF NOT EXISTS doc_locks (
+    doc_id      TEXT PRIMARY KEY,
+    owner       TEXT NOT NULL,
+    acquired_at REAL NOT NULL,
+    expires_at  REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS chunks (
     pos_key      TEXT PRIMARY KEY,
     doc_id       TEXT NOT NULL REFERENCES documents(doc_id) ON DELETE CASCADE,
@@ -225,6 +236,48 @@ class SQLiteStateStore(StateStore):
         return {
             row[0]: ChunkRef(pos_key=row[0], chunk_id=row[1], content_hash=row[2]) for row in rows
         }
+
+    # -- locks (edge 7.8; 7.14 collection lock is Task 5) ----------------------
+
+    def acquire_doc_lock(self, doc_id: str, owner: str, ttl: float = DEFAULT_LOCK_TTL_S) -> DocLock:
+        now = time.time()
+        with self.transaction():
+            row = self._conn.execute(
+                "SELECT owner, expires_at FROM doc_locks WHERE doc_id=?", (doc_id,)
+            ).fetchone()
+            if row is not None and row[1] > now:
+                raise StateLockHeldError(f"doc {doc_id!r} is locked by {row[0]!r} (lease live)")
+            # No row, or an expired lease -> steal by overwriting (the crashed holder never calls).
+            expires_at = now + ttl
+            self._conn.execute(
+                "INSERT INTO doc_locks (doc_id, owner, acquired_at, expires_at) VALUES (?,?,?,?)"
+                " ON CONFLICT(doc_id) DO UPDATE SET owner=excluded.owner,"
+                " acquired_at=excluded.acquired_at, expires_at=excluded.expires_at",
+                (doc_id, owner, now, expires_at),
+            )
+        return DocLock(doc_id=doc_id, owner=owner, expires_at=expires_at)
+
+    def release_doc_lock(self, lock: DocLock) -> None:
+        with self.transaction():
+            self._conn.execute(
+                "DELETE FROM doc_locks WHERE doc_id=? AND owner=?", (lock.doc_id, lock.owner)
+            )
+
+    def find_stale_in_progress(self, timeout: float) -> list[DocumentRecord]:
+        cutoff = _dt.now(UTC) - timedelta(seconds=timeout)
+        rows = self._conn.execute(
+            "SELECT doc_id, path, content_hash, metadata_hash, mtime, size, parser_version,"
+            " chunker_version, embed_model, embed_dims, status, updated_at, ingest_generation,"
+            " chunk_ids_json FROM documents WHERE status='in_progress' ORDER BY doc_id"
+        )
+        stale = []
+        for row in rows:
+            updated = _dt.fromisoformat(row[11])
+            if updated.tzinfo is None:
+                updated = updated.replace(tzinfo=UTC)
+            if updated < cutoff:
+                stale.append(self._to_record(row))
+        return stale
 
     # -- path mapping ---------------------------------------------------------
 

@@ -21,13 +21,25 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from contextlib import AbstractContextManager
+from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
 from open_rag.core import DocumentRecord
 from open_rag.indexing.diff import ChunkRef
 from open_rag.interfaces._abc import enforce_overrides
 
-__all__ = ["StateStore", "StateStoreProtocol"]
+__all__ = ["DocLock", "StateStore", "StateStoreProtocol"]
+
+DEFAULT_LOCK_TTL_S = 900.0
+
+
+@dataclass(frozen=True, slots=True)
+class DocLock:
+    """The handle :meth:`StateStore.acquire_doc_lock` returns and :meth:`release_doc_lock` takes."""
+
+    doc_id: str
+    owner: str
+    expires_at: float
 
 
 class StateStore(ABC):
@@ -85,6 +97,20 @@ class StateStore(ABC):
     def transaction(self) -> AbstractContextManager[None]:
         """All writes inside ``with`` are one SQLite transaction; an exception rolls back."""
 
+    # -- locks (edge 7.8 per-doc here; edge 7.14 collection lock is Task 5) ----
+
+    @abstractmethod
+    def acquire_doc_lock(self, doc_id: str, owner: str, ttl: float = DEFAULT_LOCK_TTL_S) -> DocLock:
+        """Take the doc's exclusive lease. Held live -> ``StateLockHeldError``; expired -> steal."""
+
+    @abstractmethod
+    def release_doc_lock(self, lock: DocLock) -> None:
+        """Drop the lease by (doc_id, owner) — a stale holder cannot release someone else's."""
+
+    @abstractmethod
+    def find_stale_in_progress(self, timeout: float) -> list[DocumentRecord]:
+        """Rows stuck ``in_progress`` with ``updated_at`` older than ``timeout`` seconds."""
+
     def close(self) -> None:  # noqa: B027 - optional teardown hook, not an abstract requirement
         """Release the backing connection (the concrete impl owns the real teardown)."""
 
@@ -105,6 +131,9 @@ class StateStore(ABC):
                 "add_path",
                 "remove_path",
                 "transaction",
+                "acquire_doc_lock",
+                "release_doc_lock",
+                "find_stale_in_progress",
             ),
         )
 
@@ -134,3 +163,11 @@ class StateStoreProtocol(Protocol):
     def remove_path(self, doc_id: str, path: str) -> None: ...
 
     def transaction(self) -> AbstractContextManager[None]: ...
+
+    def acquire_doc_lock(
+        self, doc_id: str, owner: str, ttl: float = DEFAULT_LOCK_TTL_S
+    ) -> DocLock: ...
+
+    def release_doc_lock(self, lock: DocLock) -> None: ...
+
+    def find_stale_in_progress(self, timeout: float) -> list[DocumentRecord]: ...
