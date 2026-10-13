@@ -170,5 +170,5 @@ async def test_classification_mix_asserted_exactly(state) -> None:
     assert report.unchanged == 1
     assert report.moved == 1
     assert report.deleted == 1
-    # The moved doc's manifest row still points at the OLD path until sync fixes the mapping.
-    assert state.get(_uid("moved")).path == "/d/old.md"
+    # Full sync processes the move: the manifest row now points at the new path (zero embeds).
+    assert state.get(_uid("moved")).path == "/d/new.md"

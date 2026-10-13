@@ -21,11 +21,18 @@ path. Classification keys on path, then content hash:
 
 from __future__ import annotations
 
+import hashlib
+import json
+import uuid
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
+from typing import Any
 
-from open_rag.core import DocumentRecord, DocumentRef
-from open_rag.indexing._errors import LargeDeletionRefusedError
+from open_rag.core import Chunk, DocumentRecord, DocumentRef, Vector
+from open_rag.core.types import RecordStatus
+from open_rag.indexing._errors import LargeDeletionRefusedError, StateLockHeldError
+from open_rag.indexing.diff import ChunkRef, diff_chunk_sets
 from open_rag.interfaces.chunker import BaseChunker
 from open_rag.interfaces.embedder import Embedder
 from open_rag.interfaces.metadata import MetadataExtractor
@@ -114,6 +121,13 @@ class IncrementalIndexer:
     """The manifest-first incremental pipeline (impl-plan §10).
 
     Keyword-only stage dependencies — assembled from config by the registry, never imported.
+    ``collection`` enables the 7.14 single-writer lease around each sync (empty = unlocked runs,
+    e.g. ad-doc scripts); when set, a second concurrent sync on the same collection is refused.
+
+    Ruling (Task 7): a modified document keeps its stable ``doc_id`` — the manifest row's
+    ``content_hash`` is updated in place and chunk ids stay doc-namespaced under it, so the
+    chunk-level diff can find removed/changed/reordered at zero embed cost. Fresh content is
+    minted with ``ids.doc_id_from_content``.
     """
 
     def __init__(
@@ -126,6 +140,7 @@ class IncrementalIndexer:
         extractor: MetadataExtractor,
         embedder: Embedder,
         store: VectorStore,
+        collection: str = "",
     ) -> None:
         self._state = state
         self._source = source
@@ -134,28 +149,249 @@ class IncrementalIndexer:
         self._extractor = extractor
         self._embedder = embedder
         self._store = store
+        self._collection = collection
 
     async def sync(self, allow_wipe: bool = False) -> SyncReport:
         """One incremental pass. See module docstring for the flow and guard semantics."""
-        # Edge 7.9 — enumeration failure aborts the whole pass before a single delete runs.
-        listed = [ref async for ref in self._source.list_documents()]
-        result = classify_docs(listed, self._state)
-        # Edge 7.13 — refuse to wipe: empty listing, or a deletion over half the manifest.
-        if not listed and not allow_wipe:
-            raise LargeDeletionRefusedError(
-                "incoming listing is empty — refusing to wipe the index; pass allow_wipe=True"
-                " to force it"
-            )
-        total = len(self._state.all_doc_ids())
-        if result.deleted and not allow_wipe and len(result.deleted) * 2 > total:
-            raise LargeDeletionRefusedError(
-                f"{len(result.deleted)}/{total} manifest docs would be deleted (over 50%)"
-                " — pass allow_wipe=True to force it"
-            )
-        return SyncReport(
-            added=len(result.added),
-            modified=len(result.modified),
-            unchanged=len(result.unchanged),
-            moved=len(result.moved),
-            deleted=len(result.deleted),
+        holder = uuid.uuid4().hex
+        col_lock = (
+            self._state.acquire_collection_lock(self._collection, holder)
+            if self._collection
+            else None
         )
+        try:
+            # Edge 7.9 — enumeration failure aborts the whole pass before a single delete runs.
+            listed = [ref async for ref in self._source.list_documents()]
+            result = classify_docs(listed, self._state)
+            # Edge 7.13 — refuse to wipe: empty listing, or a deletion over half the manifest.
+            if not listed and not allow_wipe:
+                raise LargeDeletionRefusedError(
+                    "incoming listing is empty — refusing to wipe the index;"
+                    " pass allow_wipe=True to force it"
+                )
+            total = len(self._state.all_doc_ids())
+            if result.deleted and not allow_wipe and len(result.deleted) * 2 > total:
+                raise LargeDeletionRefusedError(
+                    f"{len(result.deleted)}/{total} manifest docs would be deleted (over 50%)"
+                    " — pass allow_wipe=True to force it"
+                )
+            report = SyncReport()
+            pending_removals: list[str] = []  # chunk ids whose vectors go, deletions-phase last
+            for action in [*result.added, *result.modified]:
+                await self._sync_document(action, report, pending_removals)
+            for action in result.moved:
+                await self._move_document(action, report)
+            self._reconcile_unchanged(result.unchanged, report)
+            # Deletion phase runs LAST (§10.4) — searches never see a gap mid-run.
+            for action in result.deleted:
+                assert action.record is not None  # deleted actions always carry the stale row
+                current = self._state.get(action.record.doc_id)
+                if current is None:  # already gone while we waited
+                    continue
+                if current.chunk_ids:
+                    await self._store.delete(current.chunk_ids)
+                    report.removed_vectors += len(current.chunk_ids)
+                self._state.delete_doc(current.doc_id)
+                report.deleted += 1
+            if pending_removals:
+                await self._store.delete(pending_removals)
+                report.removed_vectors += len(pending_removals)
+            return report
+        finally:
+            if col_lock is not None:
+                self._state.release_collection_lock(col_lock)
+
+    # -- per-document processing ----------------------------------------------
+
+    async def _sync_document(
+        self, action: DocAction, report: SyncReport, pending_removals: list[str]
+    ) -> None:
+        assert action.ref is not None  # added/modified actions always carry the listed ref
+        # A modified doc keeps its minted doc_id (§10.1 stable identity) even though the
+        # loader's ref.doc_id now maps to the new bytes.
+        doc_id = (
+            action.record.doc_id
+            if action.classification == "modified" and action.record is not None
+            else action.ref.doc_id
+        )
+        owner = uuid.uuid4().hex
+        try:
+            lock = self._state.acquire_doc_lock(doc_id, owner)
+        except StateLockHeldError:
+            report.errors.append(f"{action.ref.path}: doc lock held — skipped (another runner)")
+            return
+        try:
+            # Re-check after the lock (§10.6): the ref-holder may have committed this content.
+            current = self._state.get_by_path(action.ref.path)
+            if current is not None and current.content_hash == action.ref.content_hash:
+                self._reconcile_paths(current, action.ref)
+                report.unchanged += 1
+                return
+            prev = self._state.get(doc_id)
+            try:
+                await self._index_document(action, doc_id, prev, report, pending_removals)
+                if action.classification == "added":
+                    report.added += 1
+                else:
+                    report.modified += 1
+            except Exception as exc:  # the in_progress row stays — janitor (§10.4)
+                report.errors.append(f"{action.ref.path}: {exc}")
+        finally:
+            self._state.release_doc_lock(lock)
+
+    async def _index_document(
+        self,
+        action: DocAction,
+        doc_id: str,
+        prev: DocumentRecord | None,
+        report: SyncReport,
+        pending_removals: list[str],
+    ) -> None:
+        ref = action.ref
+        assert ref is not None
+        chunks, meta = self._build(ref, doc_id)
+        # Manifest-first saga (§10.4): in_progress before a single vector is touched.
+        self._state.upsert_doc(
+            self._record_for(
+                ref,
+                doc_id,
+                chunks,
+                meta,
+                status="in_progress",
+                prev=prev,
+                chunk_ids=prev.chunk_ids if prev else [],
+            )
+        )
+        old_index = self._state.chunk_index(doc_id)
+        new_index = {c.pos_key: ChunkRef(c.pos_key, c.chunk_id, c.content_hash) for c in chunks}
+        d = diff_chunk_sets(old_index, new_index)
+        # What must be deleted: every OLD chunk whose identity survives nowhere in the new set.
+        # (``diff.removed``/``diff.changed`` alone miss a chunk displaced by a mover — a moved
+        # chunk that lands in a removed chunk's former position — so the deletion set is
+        # derived from the identity sets directly, deduped + sorted for determinism.)
+        old_ids = {ref.chunk_id for ref in old_index.values()}
+        new_ids = {ref.chunk_id for ref in new_index.values()}
+        pending_removals.extend(sorted(old_ids - new_ids))
+        # Re-embed ONLY added + changed chunks; removed vectors delete at the end (§10.4).
+        to_embed = [*d.added.values(), *[pair.new for pair in d.changed.values()]]
+        chunk_by_pos = {c.pos_key: c for c in chunks}
+        if to_embed:
+            vectors = await self._embedder.embed([chunk_by_pos[r.pos_key].text for r in to_embed])
+            ready = [
+                Vector(
+                    chunk_id=r.chunk_id,
+                    values=v.values,
+                    embed_dims=v.embed_dims,
+                    embed_model=v.embed_model,
+                )
+                for r, v in zip(to_embed, vectors, strict=True)
+            ]
+            await self._store.upsert(
+                ready, [self._payload(chunk_by_pos[r.pos_key], ref) for r in to_embed]
+            )
+            report.embedded += len(to_embed)
+            report.upserted += len(to_embed)
+        # Reordered chunks keep their ids AND their embeddings — a metadata-only patch (§10.2).
+        for moved_ref in d.reordered.values():
+            await self._store.set_payload([moved_ref.chunk_id], {"pos_key": moved_ref.pos_key})
+        # Saga commit: chunk index + committed row in one transaction.
+        with self._state.transaction():
+            self._state.replace_chunks(doc_id, list(new_index.values()))
+            self._state.upsert_doc(
+                self._record_for(ref, doc_id, chunks, meta, status="committed", prev=prev)
+            )
+
+    async def _move_document(self, action: DocAction, report: SyncReport) -> None:
+        ref, old = action.ref, action.record
+        assert ref is not None and old is not None  # moved actions carry both sides
+        owner = uuid.uuid4().hex
+        try:
+            lock = self._state.acquire_doc_lock(old.doc_id, owner)
+        except StateLockHeldError:
+            report.errors.append(f"{ref.path}: doc lock held — skipped (another runner)")
+            return
+        try:
+            current = self._state.get_by_path(ref.path)
+            if current is not None and current.content_hash == ref.content_hash:
+                self._reconcile_paths(current, ref)
+                report.unchanged += 1
+                return
+            # Zero embedding (§10.1): patch the stored payloads' path, remap the path rows.
+            if old.chunk_ids:
+                await self._store.set_payload(old.chunk_ids, {"path": ref.path})
+            with self._state.transaction():
+                self._state.remove_path(old.doc_id, old.path)
+                self._state.upsert_doc(replace(old, path=ref.path))
+            report.moved += 1
+        except Exception as exc:
+            report.errors.append(f"{ref.path}: {exc}")
+        finally:
+            self._state.release_doc_lock(lock)
+
+    def _reconcile_unchanged(self, actions: list[DocAction], report: SyncReport) -> None:
+        for action in actions:
+            assert action.record is not None and action.ref is not None
+            self._reconcile_paths(action.record, action.ref)
+            report.unchanged += 1
+
+    def _reconcile_paths(self, record: DocumentRecord, ref: DocumentRef) -> None:
+        """Keep the manifest honest for a content-unchanged doc: a stale primary path (its
+        file was deleted/moved elsewhere) remaps to the listed one, no vectors touched (7.6)."""
+        if record.path == ref.path:
+            return
+        with self._state.transaction():
+            self._state.remove_path(record.doc_id, record.path)
+            self._state.upsert_doc(replace(record, path=ref.path))
+
+    # -- build + record helpers -----------------------------------------------
+
+    def _build(self, ref: DocumentRef, doc_id: str) -> tuple[list[Chunk], dict[str, Any]]:
+        raw = self._source.read(ref)
+        parsed = self._parser.parse(ref, raw)
+        # Chunk identity is doc-namespaced: chunk under the document's STABLE doc_id.
+        if parsed.doc_id != doc_id:
+            parsed = replace(parsed, doc_id=doc_id)
+        chunks = self._chunker.chunk(parsed)
+        meta = self._extractor.extract(parsed)
+        return chunks, meta
+
+    def _record_for(
+        self,
+        ref: DocumentRef,
+        doc_id: str,
+        chunks: list[Chunk],
+        meta: dict[str, Any],
+        *,
+        status: RecordStatus,
+        prev: DocumentRecord | None,
+        chunk_ids: list[str] | None = None,
+    ) -> DocumentRecord:
+        return DocumentRecord(
+            doc_id=doc_id,
+            path=ref.path,
+            content_hash=ref.content_hash,
+            metadata_hash=hashlib.sha256(
+                json.dumps(meta, sort_keys=True, default=str).encode("utf-8")
+            ).hexdigest(),
+            status=status,
+            updated_at=datetime.now(UTC).isoformat(),
+            chunk_ids=chunk_ids if chunk_ids is not None else [c.chunk_id for c in chunks],
+            mtime=ref.mtime,
+            size=ref.size,
+            parser_version=self._parser.parser_version,
+            chunker_version=self._chunker.strategy_version,
+            embed_model=self._embedder.model_version,
+            embed_dims=self._embedder.dim,
+            ingest_generation=prev.ingest_generation + 1 if prev else 1,
+        )
+
+    @staticmethod
+    def _payload(chunk: Chunk, ref: DocumentRef) -> dict[str, Any]:
+        return {
+            "chunk_id": chunk.chunk_id,
+            "doc_id": chunk.doc_id,
+            "text": chunk.text,
+            "pos_key": chunk.pos_key,
+            "section": chunk.section or "",
+            "path": ref.path,
+        }
