@@ -275,3 +275,24 @@ async def test_sync_report_carries_janitor(state) -> None:
     store._points["orphan"] = ([0.0, 0.0], {"chunk_id": "orphan"})
     report = await _indexer(state, docs, store=store).sync()
     assert report.janitor.orphans_deleted == 1
+
+
+async def test_events_moved_doc_lock_held(state) -> None:
+    store = _CountingStore(FakeStoreConfig())
+    await _events(state, [_spec("a\n\nb", "/d/a.md")], store=store)
+    state.acquire_doc_lock(_uid("a\n\nb"), "someone-else")
+    events = await _events(state, [_spec("a\n\nb", "/d/new.md")], store=store)
+    failed = [e for e in events if isinstance(e, DocFailed)]
+    assert len(failed) == 1 and failed[0].stage == "lock" and failed[0].path == "/d/new.md"
+
+
+async def test_events_moved_doc_patch_failure(state) -> None:
+    class _NoPatch(_CountingStore):
+        async def set_payload(self, ids, payload) -> None:
+            raise RuntimeError("patch refused")
+
+    store = _NoPatch(FakeStoreConfig())
+    await _events(state, [_spec("a\n\nb", "/d/a.md")], store=store)
+    events = await _events(state, [_spec("a\n\nb", "/d/new.md")], store=store)
+    failed = [e for e in events if isinstance(e, DocFailed)]
+    assert len(failed) == 1 and failed[0].stage == "patch" and "patch refused" in failed[0].error

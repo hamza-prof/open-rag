@@ -222,3 +222,11 @@ async def test_clean_returns_janitor_report(state) -> None:
     store._points["orphan"] = ([0.0, 0.0], {"chunk_id": "orphan"})
     jr = await _pipeline(state, docs, store=store).clean()
     assert jr.orphans_deleted == 1 and "orphan" not in store._points
+
+
+async def test_run_with_raising_subscriber_still_reports(state) -> None:
+    def bad(_e: Event) -> None:
+        raise RuntimeError("subscriber bug")
+
+    r = await _pipeline(state, [_spec("a", "/d/a.md")]).run(on_event=bad)
+    assert r.ok and r.added == 1
