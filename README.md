@@ -26,7 +26,8 @@ existing code. See `ARCHITECTURE.md`.
 uv pip install -e ".[dev,parsers]"   # installs the `openrag` command
 docker compose up -d qdrant          # vector store; Ollama must be running for embeddings
 
-openrag ingest                       # index the folder in config.yaml (re-runs only touch changes)
+openrag ingest                       # index the folder in config.yaml, live progress per file (re-runs only touch changes)
+openrag ingest --quiet               # same, summary only
 openrag ingest --force               # allow a run that deletes most/all of the index
 openrag status                       # what is indexed
 openrag clean                        # repair: orphan vectors, missing vectors, crashed runs
