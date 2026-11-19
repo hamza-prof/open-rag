@@ -23,16 +23,32 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
 
+import logfire
+
 from open_rag.core import Chunk, DocumentRecord, DocumentRef, Vector
 from open_rag.core.types import RecordStatus
 from open_rag.indexing._errors import LargeDeletionRefusedError, StateLockHeldError
 from open_rag.indexing.diff import ChunkRef, diff_chunk_sets
+from open_rag.indexing.events import (
+    DocDeleted,
+    DocFailed,
+    DocFinished,
+    DocKind,
+    DocStarted,
+    Event,
+    EventSink,
+    JanitorFinished,
+    PlanReady,
+    Stage,
+    StageFinished,
+)
 from open_rag.interfaces.chunker import BaseChunker
 from open_rag.interfaces.embedder import Embedder
 from open_rag.interfaces.metadata import MetadataExtractor
@@ -84,6 +100,19 @@ class ClassifyResult:
 
 
 @dataclass
+class JanitorReport:
+    """What one janitor pass did (§10.5): store-vs-manifest reconcile totals."""
+
+    orphans_deleted: int = 0
+    backfilled_docs: int = 0
+    backfilled_vectors: int = 0
+    stale_repaired: int = 0
+    stale_vectors_removed: int = 0
+    version_fallbacks: int = 0
+    errors: list[str] = field(default_factory=list)
+
+
+@dataclass
 class SyncReport:
     """What one sync pass did (counts + the reconciliation totals, §10)."""
 
@@ -96,6 +125,7 @@ class SyncReport:
     upserted: int = 0
     removed_vectors: int = 0
     errors: list[str] = field(default_factory=list)
+    janitor: JanitorReport = field(default_factory=JanitorReport)  # the run-end janitor pass
 
 
 def classify_docs(listed: Sequence[DocumentRef], state: StateStore) -> ClassifyResult:
@@ -129,19 +159,6 @@ def classify_docs(listed: Sequence[DocumentRef], state: StateStore) -> ClassifyR
     )
 
 
-@dataclass
-class JanitorReport:
-    """What one janitor pass did (§10.5): store-vs-manifest reconcile totals."""
-
-    orphans_deleted: int = 0
-    backfilled_docs: int = 0
-    backfilled_vectors: int = 0
-    stale_repaired: int = 0
-    stale_vectors_removed: int = 0
-    version_fallbacks: int = 0
-    errors: list[str] = field(default_factory=list)
-
-
 def _meta_hash(meta: dict[str, Any]) -> str:
     """Stable hash over extracted metadata (same rule on both writes and builds)."""
     return hashlib.sha256(json.dumps(meta, sort_keys=True, default=str).encode("utf-8")).hexdigest()
@@ -171,6 +188,7 @@ class IncrementalIndexer:
         embedder: Embedder,
         store: VectorStore,
         collection: str = "",
+        on_event: EventSink | None = None,
     ) -> None:
         self._state = state
         self._source = source
@@ -180,14 +198,24 @@ class IncrementalIndexer:
         self._embedder = embedder
         self._store = store
         self._collection = collection
-        self._state = state
-        self._source = source
-        self._parser = parser
-        self._chunker = chunker
-        self._extractor = extractor
-        self._embedder = embedder
-        self._store = store
-        self._collection = collection
+        self._on_event = on_event
+        self._warned = False
+        self._stage: Stage = "parse"  # the stage the current doc is in (DocFailed.stage)
+
+    def _emit(self, event: Event) -> None:
+        """Hand ``event`` to the subscriber. Observation only: a subscriber that raises is
+        logged once and ignored — it can never fail a doc (M11 design anti-goal)."""
+        if self._on_event is None:
+            return
+        try:
+            self._on_event(event)
+        except Exception as exc:
+            if not self._warned:
+                self._warned = True
+                logfire.warn("progress subscriber failed: {error}", error=repr(exc))
+
+    def _stage_done(self, path: str, stage: Stage, t0: float, count: int) -> None:
+        self._emit(StageFinished(path, stage, time.perf_counter() - t0, count))
 
     def _heartbeat(self, col_lock: CollectionLock | None) -> CollectionLock | None:
         """Renew the collection lease (a long sync/backfill must never lose it — 7.14)."""
@@ -229,11 +257,23 @@ class IncrementalIndexer:
                 for a in result.unchanged
                 if a.record is not None and a.record.status == "in_progress"
             ]
-            for action in [*result.added, *result.modified, *retriable]:
-                await self._sync_document(action, report, pending_removals)
+            self._emit(
+                PlanReady(
+                    added=len(result.added),
+                    modified=len(result.modified),
+                    moved=len(result.moved),
+                    deleted=len(result.deleted),
+                    unchanged=len(result.unchanged) - len(retriable),
+                    retried=len(retriable),
+                )
+            )
+            work = [*result.added, *result.modified, *retriable]
+            total_work = len(work) + len(result.moved)
+            for i, action in enumerate(work, start=1):
+                await self._sync_document(action, report, pending_removals, i, total_work)
                 col_lock = self._heartbeat(col_lock)
-            for action in result.moved:
-                await self._move_document(action, report)
+            for i, action in enumerate(result.moved, start=len(work) + 1):
+                await self._move_document(action, report, i, total_work)
                 col_lock = self._heartbeat(col_lock)
             self._reconcile_unchanged([a for a in result.unchanged if a not in retriable], report)
             # Deletion phase runs LAST (§10.4) — searches never see a gap mid-run.
@@ -247,6 +287,7 @@ class IncrementalIndexer:
                     report.removed_vectors += len(current.chunk_ids)
                 self._state.delete_doc(current.doc_id)
                 report.deleted += 1
+                self._emit(DocDeleted(current.path, len(current.chunk_ids)))
                 col_lock = self._heartbeat(col_lock)
             if pending_removals:
                 await self._store.delete(pending_removals)
@@ -254,7 +295,15 @@ class IncrementalIndexer:
             # §10 flow — every sync ends with the janitor pass: orphans deleted, missing
             # vectors backfilled from the manifest, stale sagas rolled back (self-healing;
             # backfills are not counted in this SyncReport — M11's report wiring surfaces them).
-            report.errors.extend((await self._janitor_pass(col_lock=col_lock)).errors)
+            janitor = await self._janitor_pass(col_lock=col_lock)
+            report.janitor = janitor
+            report.errors.extend(janitor.errors)
+            if janitor.orphans_deleted or janitor.backfilled_docs or janitor.stale_repaired:
+                self._emit(
+                    JanitorFinished(
+                        janitor.orphans_deleted, janitor.backfilled_docs, janitor.stale_repaired
+                    )
+                )
             return report
         finally:
             if col_lock is not None:
@@ -381,9 +430,18 @@ class IncrementalIndexer:
     # -- per-document processing ----------------------------------------------
 
     async def _sync_document(
-        self, action: DocAction, report: SyncReport, pending_removals: list[str]
+        self,
+        action: DocAction,
+        report: SyncReport,
+        pending_removals: list[str],
+        index: int = 1,
+        total: int = 1,
     ) -> None:
         assert action.ref is not None  # added/modified actions always carry the listed ref
+        path = action.ref.path
+        kind: DocKind = "retry" if action.classification == "unchanged" else action.classification  # type: ignore[assignment]
+        self._emit(DocStarted(path, index, total, kind))
+        t_doc = time.perf_counter()
         # A modified doc keeps its minted doc_id (§10.1 stable identity) even though the
         # loader's ref.doc_id now maps to the new bytes.
         doc_id = (
@@ -396,6 +454,7 @@ class IncrementalIndexer:
             lock = self._state.acquire_doc_lock(doc_id, owner)
         except StateLockHeldError:
             report.errors.append(f"{action.ref.path}: doc lock held — skipped (another runner)")
+            self._emit(DocFailed(path, "lock", "doc lock held — skipped (another runner)"))
             return
         try:
             # Re-check after the lock (§10.6): the ref-holder may have committed this content.
@@ -409,6 +468,7 @@ class IncrementalIndexer:
                 # a crashed run; fall through and let _index_document retry it.
                 self._reconcile_paths(current, action.ref)
                 report.unchanged += 1
+                self._emit(DocFinished(path, "unchanged", time.perf_counter() - t_doc))
                 return
             prev = self._state.get(doc_id)
             try:
@@ -417,10 +477,13 @@ class IncrementalIndexer:
                     # "unchanged" reaching here is the §10.4 crash-retry — it completes an
                     # ingest that never committed, so the user-visible count is added.
                     report.added += 1
+                    self._emit(DocFinished(path, "added", time.perf_counter() - t_doc))
                 else:
                     report.modified += 1
+                    self._emit(DocFinished(path, "modified", time.perf_counter() - t_doc))
             except Exception as exc:  # the in_progress row stays — janitor (§10.4)
                 report.errors.append(f"{action.ref.path}: {exc}")
+                self._emit(DocFailed(path, self._stage, str(exc)))
         finally:
             self._state.release_doc_lock(lock)
 
@@ -434,7 +497,7 @@ class IncrementalIndexer:
     ) -> None:
         ref = action.ref
         assert ref is not None
-        chunks, meta = self._build(ref, doc_id)
+        chunks, meta = self._build(ref, doc_id, emit=True)
         # Manifest-first saga (§10.4): in_progress before a single vector is touched.
         self._state.upsert_doc(
             self._record_for(
@@ -461,7 +524,9 @@ class IncrementalIndexer:
         to_embed = [*d.added.values(), *[pair.new for pair in d.changed.values()]]
         chunk_by_pos = {c.pos_key: c for c in chunks}
         if to_embed:
+            self._stage, t0 = "embed", time.perf_counter()
             vectors = await self._embedder.embed([chunk_by_pos[r.pos_key].text for r in to_embed])
+            self._stage_done(ref.path, "embed", t0, len(vectors))
             ready = [
                 Vector(
                     chunk_id=r.chunk_id,
@@ -471,14 +536,19 @@ class IncrementalIndexer:
                 )
                 for r, v in zip(to_embed, vectors, strict=True)
             ]
+            self._stage, t0 = "upsert", time.perf_counter()
             await self._store.upsert(
                 ready, [self._payload(chunk_by_pos[r.pos_key], ref) for r in to_embed]
             )
+            self._stage_done(ref.path, "upsert", t0, len(ready))
             report.embedded += len(to_embed)
             report.upserted += len(to_embed)
         # Reordered chunks keep their ids AND their embeddings — a metadata-only patch (§10.2).
-        for moved_ref in d.reordered.values():
-            await self._store.set_payload([moved_ref.chunk_id], {"pos_key": moved_ref.pos_key})
+        if d.reordered:
+            self._stage, t0 = "patch", time.perf_counter()
+            for moved_ref in d.reordered.values():
+                await self._store.set_payload([moved_ref.chunk_id], {"pos_key": moved_ref.pos_key})
+            self._stage_done(ref.path, "patch", t0, len(d.reordered))
         # Saga commit: chunk index + committed row in one transaction.
         with self._state.transaction():
             self._state.replace_chunks(doc_id, list(new_index.values()))
@@ -489,30 +559,40 @@ class IncrementalIndexer:
         # retry contract): an aborted ingest must never have deleted the recoverable state.
         pending_removals.extend(removals)
 
-    async def _move_document(self, action: DocAction, report: SyncReport) -> None:
+    async def _move_document(
+        self, action: DocAction, report: SyncReport, index: int = 1, total: int = 1
+    ) -> None:
         ref, old = action.ref, action.record
         assert ref is not None and old is not None  # moved actions carry both sides
+        self._emit(DocStarted(ref.path, index, total, "moved"))
+        t_doc = time.perf_counter()
         owner = uuid.uuid4().hex
         try:
             lock = self._state.acquire_doc_lock(old.doc_id, owner)
         except StateLockHeldError:
             report.errors.append(f"{ref.path}: doc lock held — skipped (another runner)")
+            self._emit(DocFailed(ref.path, "lock", "doc lock held — skipped (another runner)"))
             return
         try:
             current = self._state.get_by_path(ref.path)
             if current is not None and current.content_hash == ref.content_hash:
                 self._reconcile_paths(current, ref)
                 report.unchanged += 1
+                self._emit(DocFinished(ref.path, "unchanged", time.perf_counter() - t_doc))
                 return
             # Zero embedding (§10.1): patch the stored payloads' path, remap the path rows.
+            t0 = time.perf_counter()
             if old.chunk_ids:
                 await self._store.set_payload(old.chunk_ids, {"path": ref.path})
             with self._state.transaction():
                 self._state.remove_path(old.doc_id, old.path)
                 self._state.upsert_doc(replace(old, path=ref.path))
             report.moved += 1
+            self._stage_done(ref.path, "patch", t0, len(old.chunk_ids))
+            self._emit(DocFinished(ref.path, "moved", time.perf_counter() - t_doc))
         except Exception as exc:
             report.errors.append(f"{ref.path}: {exc}")
+            self._emit(DocFailed(ref.path, "patch", str(exc)))
         finally:
             self._state.release_doc_lock(lock)
 
@@ -533,14 +613,27 @@ class IncrementalIndexer:
 
     # -- build + record helpers -----------------------------------------------
 
-    def _build(self, ref: DocumentRef, doc_id: str) -> tuple[list[Chunk], dict[str, Any]]:
+    def _build(
+        self, ref: DocumentRef, doc_id: str, *, emit: bool = False
+    ) -> tuple[list[Chunk], dict[str, Any]]:
+        """read → parse → chunk → metadata. ``emit`` reports each stage (sync path only; the
+        janitor's backfill rebuilds silently and reports through ``JanitorFinished``)."""
+        self._stage, t0 = "parse", time.perf_counter()
         raw = self._source.read(ref)
         parsed = self._parser.parse(ref, raw)
+        if emit:
+            self._stage_done(ref.path, "parse", t0, len(parsed.elements))
         # Chunk identity is doc-namespaced: chunk under the document's STABLE doc_id.
         if parsed.doc_id != doc_id:
             parsed = replace(parsed, doc_id=doc_id)
+        self._stage, t0 = "chunk", time.perf_counter()
         chunks = self._chunker.chunk(parsed)
+        if emit:
+            self._stage_done(ref.path, "chunk", t0, len(chunks))
+        self._stage, t0 = "metadata", time.perf_counter()
         meta = self._extractor.extract(parsed)
+        if emit:
+            self._stage_done(ref.path, "metadata", t0, len(meta))
         return chunks, meta
 
     def _record_for(
