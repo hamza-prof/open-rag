@@ -85,7 +85,7 @@ def state(tmp_path: Path) -> SQLiteStateStore:
 async def _indexer(
     state: SQLiteStateStore, corpus: Path, embedder: OllamaEmbedder, store: Any, collection: Any
 ) -> IncrementalIndexer:
-    # The gate must exist before the first upsert — assembly.py does this for pipeline
+    # The gate must exist before the first upsert — Pipeline.run does this for pipeline
     # runs; the incremental tests ensure the collection themselves.
     await store.ensure_collection(embedder.dim, embedder.model_version)
     return IncrementalIndexer(
