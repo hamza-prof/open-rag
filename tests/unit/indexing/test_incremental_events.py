@@ -296,3 +296,26 @@ async def test_events_moved_doc_patch_failure(state) -> None:
     events = await _events(state, [_spec("a\n\nb", "/d/new.md")], store=store)
     failed = [e for e in events if isinstance(e, DocFailed)]
     assert len(failed) == 1 and failed[0].stage == "patch" and "patch refused" in failed[0].error
+
+
+class _CommitFailState:
+    """The saga's commit write fails (a SQLite error after every stage succeeded)."""
+
+    def __init__(self, inner: SQLiteStateStore) -> None:
+        self._inner = inner
+
+    def replace_chunks(self, doc_id, chunks):  # noqa: ANN001, ANN201
+        raise RuntimeError("database is locked")
+
+    def __getattr__(self, name: str):  # noqa: ANN204
+        return getattr(self._inner, name)
+
+
+async def test_events_commit_failure_names_commit_not_last_stage(state) -> None:
+    events: list[Event] = []
+    await _indexer(
+        _CommitFailState(state), [_spec("a\n\nb", "/d/a.md")], on_event=events.append
+    ).sync()
+    failed = [e for e in events if isinstance(e, DocFailed)]
+    assert len(failed) == 1 and failed[0].stage == "commit"
+    assert "database is locked" in failed[0].error

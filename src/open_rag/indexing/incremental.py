@@ -200,7 +200,9 @@ class IncrementalIndexer:
         self._collection = collection
         self._on_event = on_event
         self._warned = False
-        self._stage: Stage = "parse"  # the stage the current doc is in (DocFailed.stage)
+        # The step the current doc is in, for DocFailed.stage: a Stage, or "commit" for the
+        # saga's own state writes (in_progress row, chunk index + committed row).
+        self._stage: str = "parse"
 
     def _emit(self, event: Event) -> None:
         """Hand ``event`` to the subscriber. Observation only: a subscriber that raises is
@@ -498,6 +500,7 @@ class IncrementalIndexer:
         ref = action.ref
         assert ref is not None
         chunks, meta = self._build(ref, doc_id, emit=True)
+        self._stage = "commit"
         # Manifest-first saga (§10.4): in_progress before a single vector is touched.
         self._state.upsert_doc(
             self._record_for(
@@ -550,6 +553,7 @@ class IncrementalIndexer:
                 await self._store.set_payload([moved_ref.chunk_id], {"pos_key": moved_ref.pos_key})
             self._stage_done(ref.path, "patch", t0, len(d.reordered))
         # Saga commit: chunk index + committed row in one transaction.
+        self._stage = "commit"
         with self._state.transaction():
             self._state.replace_chunks(doc_id, list(new_index.values()))
             self._state.upsert_doc(

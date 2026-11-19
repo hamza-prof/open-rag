@@ -132,3 +132,23 @@ async def test_allow_wipe_is_passed_through(state) -> None:
     await runner.wait(runner.submit(_pipeline(state, [_spec("a", "/d/a.md")], store=store)).id)
     job = await runner.wait(runner.submit(_pipeline(state, [], store=store), allow_wipe=True).id)
     assert job.state == "succeeded" and job.report is not None and job.report.deleted == 1
+
+
+async def test_failing_subscriber_warned_once(state, capfire) -> None:  # noqa: ANN001
+    # Spec §5.2: a raising subscriber is logged ONCE — a broken stderr on a big ingest must
+    # not flood Logfire with one warning per event.
+    runner = AsyncioJobRunner()
+
+    def bad(_e: Event) -> None:
+        raise BrokenPipeError("stderr closed")
+
+    runner.subscribe(bad)
+    docs = [_spec(f"doc {i}", f"/d/{i}.md") for i in range(5)]
+    job = await runner.wait(runner.submit(_pipeline(state, docs)).id)
+    assert job.state == "succeeded"
+    warns = [
+        s
+        for s in capfire.exporter.exported_spans_as_dict()
+        if "progress subscriber failed" in s["attributes"].get("logfire.msg", "")
+    ]
+    assert len(warns) == 1

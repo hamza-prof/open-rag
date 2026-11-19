@@ -15,8 +15,11 @@ dry-run query ranking, model@dim parsing.
 
 from __future__ import annotations
 
+import asyncio
 import io
 import math
+import os
+import signal
 import sys
 from pathlib import Path
 from typing import Any
@@ -380,24 +383,26 @@ def test_ctrl_c_exits_130_with_hint(config: Path, monkeypatch, capsys) -> None:
     assert "re-run" in capsys.readouterr().err
 
 
-class _InterruptOnceEmbedder(_WordEmbedder):
-    """Ctrl-C lands mid-embed on the first call only."""
+class _SigintOnceEmbedder(_WordEmbedder):
+    """A real Ctrl-C mid-embed: SIGINT makes ``asyncio.run`` cancel the main task (the
+    waiter), not the job task — the job must still release its locks before state closes."""
 
     fired = False
 
     async def embed(self, texts: list[str]) -> list[Vector]:
-        if not _InterruptOnceEmbedder.fired:
-            _InterruptOnceEmbedder.fired = True
-            raise KeyboardInterrupt
+        if not _SigintOnceEmbedder.fired:
+            _SigintOnceEmbedder.fired = True
+            os.kill(os.getpid(), signal.SIGINT)
+            await asyncio.sleep(5)  # the cancel lands here
         return await super().embed(texts)
 
 
-def test_real_ctrl_c_mid_job_exits_130_and_next_ingest_finishes(config: Path, capsys) -> None:
+def test_real_sigint_mid_job_exits_130_and_next_ingest_finishes(config: Path, capsys) -> None:
     reg = _registry()
-    reg.register("embedder", "fake", _InterruptOnceEmbedder, FakeEmbedderConfig)
-    assert _run(["--config", str(config), "ingest"], reg) == 130
+    reg.register("embedder", "fake", _SigintOnceEmbedder, FakeEmbedderConfig)
+    assert _run(["--config", str(config), "ingest", "--quiet"], reg) == 130
     assert "re-run" in capsys.readouterr().err
-    assert _run(["--config", str(config), "ingest"], reg) == 0  # locks were released
+    assert _run(["--config", str(config), "ingest", "--quiet"], reg) == 0  # locks were released
     assert "added 3" in capsys.readouterr().out
 
 

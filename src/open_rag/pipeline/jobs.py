@@ -66,16 +66,19 @@ class AsyncioJobRunner(JobRunner):
         self._subscribers: list[EventSink] = []
         self._jobs: dict[str, Job] = {}
         self._tasks: dict[str, asyncio.Task[None]] = {}  # strong refs: tasks must not be GC'd
+        self._warned: set[int] = set()  # subscribers already reported as failing (index)
 
     def subscribe(self, fn: EventSink) -> None:
         self._subscribers.append(fn)
 
     def _fanout(self, event: Event) -> None:
-        for fn in self._subscribers:
+        for i, fn in enumerate(self._subscribers):
             try:
                 fn(event)
             except Exception as exc:  # observation only — never fails the job
-                logfire.warn("progress subscriber failed: {error}", error=repr(exc))
+                if i not in self._warned:  # once per subscriber, not once per event
+                    self._warned.add(i)
+                    logfire.warn("progress subscriber failed: {error}", error=repr(exc))
 
     def submit(self, pipeline: Pipeline, *, allow_wipe: bool = False) -> Job:
         job = Job(id=uuid.uuid4().hex)

@@ -193,12 +193,17 @@ class Pipeline:
 def _guarded(on_event: EventSink | None) -> EventSink:
     """The pipeline's own events follow the indexer's rule: a raising subscriber is ignored."""
 
+    warned = False
+
     def emit(event: Event) -> None:
+        nonlocal warned
         if on_event is None:
             return
         try:
             on_event(event)
         except Exception as exc:
-            logfire.warn("progress subscriber failed: {error}", error=repr(exc))
+            if not warned:  # once, not once per event
+                warned = True
+                logfire.warn("progress subscriber failed: {error}", error=repr(exc))
 
     return emit

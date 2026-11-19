@@ -204,6 +204,9 @@ async def _ingest(
             job = await runner.wait(job.id)
         except asyncio.CancelledError:  # Ctrl-C: stop the job too, then exit 130 upstream
             runner.cancel(job.id)
+            # Let the job's finally blocks release its doc/collection locks while the state
+            # database is still open (leaving this ``with`` closes it).
+            await runner.wait(job.id)
             raise
         if job.state == "cancelled":
             raise KeyboardInterrupt
