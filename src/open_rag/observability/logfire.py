@@ -10,15 +10,12 @@ M3 exposes only what is tested and consumed now:
   cardinality and the metrics backend. ``validate_attributes`` raises ``ValueError`` on a forbidden
   key and returns the dict unchanged otherwise.
 
-Deferred to M11 (the real ``Pipeline``), where they are first consumed: the ``span()`` context
-manager (thin wrapper over ``logfire.span`` → ``logfire.LogfireSpan``) and the metric-instrument
-wrappers (``metric_counter``/``metric_gauge``/``metric_histogram``/``metric_up_down_counter``).
-They are deferred because (a) M3 has no caller, and (b) logfire 4.39's metric wrappers return
-private ``_Proxy*`` instruments whose precise OTel types are awkward to annotate without guessing
-— better to type them at the M11 call site against the real OTel interfaces. The key API reality
-recorded for STUDY.md: logfire 4.39 has **no ``logfire.metrics`` namespace**; use
-``logfire.metric_counter/gauge/histogram/up_down_counter(name, *, unit, description)`` and call
-``.add(value, attributes={...})`` on the returned instrument.
+M11 adds ``LogfireRecorder`` — a progress-event subscriber (``indexing.events``) that turns each
+finished stage into a ``stage.end`` log + an ``openrag.stage.duration`` histogram point, failed
+docs into ``doc.failed`` errors, and finished docs into an ``openrag.docs`` counter. The run-level
+span is ``Pipeline.run``'s. API reality recorded for STUDY.md: logfire 4.39 has **no
+``logfire.metrics`` namespace**; use ``logfire.metric_counter/histogram(name, *, unit,
+description)`` and call ``.add`` / ``.record(value, attributes={...})`` on the instrument.
 """
 
 from __future__ import annotations
@@ -27,7 +24,9 @@ from typing import Any
 
 import logfire
 
-__all__ = ["configure_offline", "validate_attributes"]
+from open_rag.indexing.events import DocFailed, DocFinished, Event, RunStarted, StageFinished
+
+__all__ = ["LogfireRecorder", "configure_offline", "validate_attributes"]
 
 # Fixed, low-cardinality alphabet for metric labels (edge-cases §13).
 _ALLOWED_LABELS: frozenset[str] = frozenset(
@@ -50,3 +49,45 @@ def validate_attributes(attrs: dict[str, Any]) -> dict[str, Any]:
             f"allowed: {sorted(_ALLOWED_LABELS)}"
         )
     return attrs
+
+
+class LogfireRecorder:
+    """Progress subscriber: stage logs + low-cardinality metrics (labels ``stage``/``status``
+    only; ``run_id``/``path`` are log fields, never labels — edge 11.2)."""
+
+    def __init__(self) -> None:
+        self._run_id = ""
+        self._duration = logfire.metric_histogram(
+            "openrag.stage.duration", unit="s", description="Time spent in one pipeline stage"
+        )
+        self._docs = logfire.metric_counter(
+            "openrag.docs", unit="1", description="Documents processed, by outcome"
+        )
+
+    def __call__(self, event: Event) -> None:
+        if isinstance(event, RunStarted):
+            self._run_id = event.run_id
+        elif isinstance(event, StageFinished):
+            logfire.info(
+                "stage.end",
+                stage=event.stage,
+                seconds=event.seconds,
+                count=event.count,
+                path=event.path,
+                run_id=self._run_id,
+            )
+            self._duration.record(
+                event.seconds,
+                attributes=validate_attributes({"stage": event.stage, "status": "ok"}),
+            )
+        elif isinstance(event, DocFailed):
+            logfire.error(
+                "doc.failed",
+                stage=event.stage,
+                error=event.error,
+                path=event.path,
+                run_id=self._run_id,
+            )
+            self._docs.add(1, attributes=validate_attributes({"status": "error"}))
+        elif isinstance(event, DocFinished):
+            self._docs.add(1, attributes=validate_attributes({"status": event.outcome}))

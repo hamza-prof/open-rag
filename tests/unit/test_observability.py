@@ -33,3 +33,83 @@ def test_logfire_configure_offline_idempotent() -> None:
 
     configure_offline()
     configure_offline()  # idempotent
+
+
+# ---------------------------------------------------------------------------
+# M11 — LogfireRecorder (events → stage logs + duration metric), edges 11.1/11.2
+# ---------------------------------------------------------------------------
+
+
+def _recorder_events() -> list[object]:
+    from open_rag.indexing.events import (
+        DocDeleted,
+        DocFailed,
+        DocFinished,
+        PlanReady,
+        RunStarted,
+        StageFinished,
+    )
+
+    return [
+        RunStarted("r1"),
+        PlanReady(1, 0, 0, 1, 0, 0),
+        StageFinished("/d/a.md", "embed", 0.25, 3),
+        DocFinished("/d/a.md", "added", 0.3),
+        DocFailed("/d/b.md", "parse", "bad bytes"),
+        DocDeleted("/d/c.md", 2),
+    ]
+
+
+def _spans(capfire) -> list[dict]:  # type: ignore[no-untyped-def]
+    return capfire.exporter.exported_spans_as_dict()
+
+
+def test_recorder_logs_stage_end_with_run_id(capfire) -> None:  # type: ignore[no-untyped-def]
+    from open_rag.observability.logfire import LogfireRecorder
+
+    rec = LogfireRecorder()
+    for e in _recorder_events():
+        rec(e)  # type: ignore[arg-type]
+    stage = [s for s in _spans(capfire) if s["name"] == "stage.end"]
+    assert len(stage) == 1
+    attrs = stage[0]["attributes"]
+    assert attrs["run_id"] == "r1" and attrs["stage"] == "embed"
+    assert attrs["seconds"] == 0.25 and attrs["count"] == 3 and attrs["path"] == "/d/a.md"
+
+
+def test_recorder_failed_doc_logs_error(capfire) -> None:  # type: ignore[no-untyped-def]
+    from open_rag.observability.logfire import LogfireRecorder
+
+    rec = LogfireRecorder()
+    for e in _recorder_events():
+        rec(e)  # type: ignore[arg-type]
+    failed = [s for s in _spans(capfire) if s["name"] == "doc.failed"]
+    assert len(failed) == 1
+    assert failed[0]["attributes"]["logfire.level_num"] >= 17  # error
+    assert failed[0]["attributes"]["stage"] == "parse"
+
+
+def test_recorder_metric_labels_low_cardinality(capfire) -> None:  # type: ignore[no-untyped-def]
+    from open_rag.observability.logfire import LogfireRecorder
+
+    rec = LogfireRecorder()
+    for e in _recorder_events():
+        rec(e)  # type: ignore[arg-type]
+    metrics = {m["name"]: m for m in capfire.get_collected_metrics()}
+    assert {"openrag.stage.duration", "openrag.docs"} <= set(metrics)
+    for name in ("openrag.stage.duration", "openrag.docs"):
+        for point in metrics[name]["data"]["data_points"]:
+            assert set(point["attributes"]) <= {"stage", "status"}
+    statuses = {p["attributes"]["status"] for p in metrics["openrag.docs"]["data"]["data_points"]}
+    assert statuses == {"added", "error"}
+
+
+def test_recorder_ignores_other_events(capfire) -> None:  # type: ignore[no-untyped-def]
+    from open_rag.indexing.events import DocDeleted, JanitorFinished, PlanReady
+    from open_rag.observability.logfire import LogfireRecorder
+
+    rec = LogfireRecorder()
+    rec(PlanReady(0, 0, 0, 0, 0, 0))
+    rec(DocDeleted("/x", 0))
+    rec(JanitorFinished(1, 0, 0))
+    assert not [s for s in _spans(capfire) if s["name"] in {"stage.end", "doc.failed"}]
