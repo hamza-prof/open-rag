@@ -15,7 +15,9 @@ dry-run query ranking, model@dim parsing.
 
 from __future__ import annotations
 
+import io
 import math
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -221,6 +223,94 @@ def test_one_bad_document_does_not_stop_the_rest(config: Path, docs: Path, capsy
     assert "1 document failed" in captured.err
 
 
+def test_ingest_prints_progress_to_stderr(config: Path, capsys) -> None:
+    assert _run(["--config", str(config), "ingest"]) == 0
+    captured = capsys.readouterr()
+    assert "plan: 3 added" in captured.err
+    assert "→ [1/3]" in captured.err and "→ [3/3]" in captured.err
+    assert captured.err.count("✓ added") == 3
+    assert "parse " in captured.err and "embed " in captured.err
+    assert "added 3" in captured.out  # the summary stays on stdout
+    assert "→" not in captured.out
+
+
+def test_ingest_rerun_prints_only_plan_line(config: Path, capsys) -> None:
+    assert _run(["--config", str(config), "ingest"]) == 0
+    capsys.readouterr()
+    assert _run(["--config", str(config), "ingest"]) == 0
+    err = capsys.readouterr().err
+    assert "plan: 3 unchanged" in err
+    assert "→" not in err and "✓" not in err
+
+
+def test_ingest_quiet_prints_no_progress(config: Path, capsys) -> None:
+    assert _run(["--config", str(config), "ingest", "--quiet"]) == 0
+    captured = capsys.readouterr()
+    assert "plan:" not in captured.err and "→" not in captured.err
+    assert "added 3" in captured.out
+
+
+def test_ingest_failed_doc_line_and_exit_1(config: Path, docs: Path, capsys) -> None:
+    (docs / "bad.md").write_text("# Bad\n\nEXPLODE here.\n")
+    assert _run(["--config", str(config), "ingest"]) == 1
+    err = capsys.readouterr().err
+    assert "✗ failed at embed: embedding service rejected the text" in err
+    assert "1 document failed" in err
+
+
+def test_progress_printer_one_line_per_event_unicode_and_newlines() -> None:
+    from open_rag.indexing.events import DocFailed, DocStarted
+
+    buf = io.StringIO()
+    printer = cli.ProgressPrinter(buf)
+    printer(DocStarted("docs/résumé ñ.md", 1, 1, "added"))
+    printer(DocFailed("docs/résumé ñ.md", "parse", "line one\nline two"))
+    lines = buf.getvalue().splitlines()
+    assert lines == ["→ [1/1] docs/résumé ñ.md", "  ✗ failed at parse: line one line two"]
+
+
+def test_progress_printer_formats() -> None:
+    from open_rag.indexing.events import (
+        DocDeleted,
+        DocFinished,
+        JanitorFinished,
+        PlanReady,
+        StageFinished,
+    )
+
+    buf = io.StringIO()
+    printer = cli.ProgressPrinter(buf)
+    printer(PlanReady(added=3, modified=1, moved=0, deleted=1, unchanged=9, retried=0))
+    printer(PlanReady(0, 0, 0, 0, 0, 0))
+    printer(StageFinished("a.pdf", "parse", 2.12, 5))
+    printer(StageFinished("a.pdf", "chunk", 0.05, 14))
+    printer(StageFinished("a.pdf", "embed", 1.8, 14))
+    printer(DocFinished("a.pdf", "added", 4.3))
+    printer(DocDeleted("stale.md", 5))
+    printer(JanitorFinished(orphans_deleted=2, backfilled=0, stale_repaired=1))
+    assert buf.getvalue().splitlines() == [
+        "plan: 3 added · 1 modified · 9 unchanged · 1 deleted",
+        "plan: nothing to do",
+        "  ✓ added     parse 2.1s · chunk 0.1s (14) · embed 1.8s (14)   4.3s",
+        "  ✗ deleted   stale.md (5 vectors)",
+        "janitor: 2 orphans deleted · 1 stale repaired",
+    ]
+
+
+class _BrokenStream(io.StringIO):
+    def write(self, s: str) -> int:
+        raise BrokenPipeError("stderr closed")
+
+
+def test_progress_printer_broken_pipe_does_not_fail_ingest(
+    config: Path, tmp_path: Path, monkeypatch, capsys
+) -> None:
+    monkeypatch.setattr(sys, "stderr", _BrokenStream())
+    assert _run(["--config", str(config), "ingest"]) == 0
+    with SQLiteStateStore(_state_path(tmp_path)) as state:
+        assert len(state.all_doc_ids()) == 3
+
+
 def test_empty_folder_refuses_to_wipe_index(config: Path, docs: Path, capsys) -> None:
     assert _run(["--config", str(config), "ingest"]) == 0
     for f in docs.iterdir():
@@ -288,6 +378,27 @@ def test_ctrl_c_exits_130_with_hint(config: Path, monkeypatch, capsys) -> None:
     monkeypatch.setattr(cli, "_ingest", _interrupted)
     assert _run(["--config", str(config), "ingest"]) == 130
     assert "re-run" in capsys.readouterr().err
+
+
+class _InterruptOnceEmbedder(_WordEmbedder):
+    """Ctrl-C lands mid-embed on the first call only."""
+
+    fired = False
+
+    async def embed(self, texts: list[str]) -> list[Vector]:
+        if not _InterruptOnceEmbedder.fired:
+            _InterruptOnceEmbedder.fired = True
+            raise KeyboardInterrupt
+        return await super().embed(texts)
+
+
+def test_real_ctrl_c_mid_job_exits_130_and_next_ingest_finishes(config: Path, capsys) -> None:
+    reg = _registry()
+    reg.register("embedder", "fake", _InterruptOnceEmbedder, FakeEmbedderConfig)
+    assert _run(["--config", str(config), "ingest"], reg) == 130
+    assert "re-run" in capsys.readouterr().err
+    assert _run(["--config", str(config), "ingest"], reg) == 0  # locks were released
+    assert "added 3" in capsys.readouterr().out
 
 
 def test_no_command_prints_help(capsys) -> None:

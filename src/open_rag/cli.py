@@ -2,9 +2,10 @@
 
 Commands (all read ``--config``, default ``config.yaml``):
 
-- ``ingest``   — one incremental sync of the configured folder into the vector store.
-                 Unchanged documents cost nothing; ``--force`` allows a sync that would delete
-                 most or all of the index (an empty folder, a wrong path).
+- ``ingest``   — one incremental sync of the configured folder into the vector store, run as a
+                 job with live progress on stderr (``--quiet`` hides it; the summary stays on
+                 stdout). Unchanged documents cost nothing; ``--force`` allows a sync that would
+                 delete most or all of the index (an empty folder, a wrong path).
 - ``status``   — what the state database says is indexed. Never creates the database.
 - ``clean``    — the janitor on its own: removes orphan vectors, rebuilds missing ones, rolls
                  back crashed runs.
@@ -26,10 +27,11 @@ import asyncio
 import math
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 from pydantic import ValidationError
 
@@ -37,14 +39,33 @@ from open_rag.config.settings import Settings, load_settings
 from open_rag.core import Chunk, ParsedDocument
 from open_rag.embedders._errors import EmbeddingDimensionError
 from open_rag.indexing._errors import CollectionLockedError, LargeDeletionRefusedError
-from open_rag.indexing.incremental import IncrementalIndexer, JanitorReport, SyncReport
+from open_rag.indexing.events import (
+    DocDeleted,
+    DocFailed,
+    DocFinished,
+    DocStarted,
+    Event,
+    JanitorFinished,
+    PlanReady,
+    StageFinished,
+)
+from open_rag.indexing.incremental import JanitorReport
 from open_rag.indexing.state import SQLiteStateStore
 from open_rag.interfaces.parser import Parser
 from open_rag.interfaces.source import DocumentSource
+from open_rag.observability.logfire import LogfireRecorder
+from open_rag.pipeline import (
+    AsyncioJobRunner,
+    Pipeline,
+    RunReport,
+    build_source_and_parser,
+    collection_name,
+)
 from open_rag.registry.registry import PluginRegistry, default_registry
 
 __all__ = [
     "ChunkStats",
+    "ProgressPrinter",
     "chunk_stats",
     "chunker_config",
     "cosine",
@@ -69,56 +90,36 @@ def _err(msg: str) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _build(registry: PluginRegistry, kind: str, cfg: dict[str, Any]) -> Any:  # noqa: ANN401
+@contextmanager
+def _config_errors(kind: str = "") -> Iterator[None]:
+    """Registry / plugin-config failures are usage errors (exit 2), never tracebacks."""
     try:
-        return registry.build(kind, cfg["type"], cfg)
+        yield
     except KeyError as exc:
         raise _UsageError(f"config: {exc.args[0] if exc.args else exc}") from exc
     except ValidationError as exc:
-        raise _UsageError(f"invalid config for {kind} {cfg['type']!r}: {exc}") from exc
+        raise _UsageError(f"invalid config{' for ' + kind if kind else ''}: {exc}") from exc
+
+
+def _build(registry: PluginRegistry, kind: str, cfg: dict[str, Any]) -> Any:  # noqa: ANN401
+    with _config_errors(f"{kind} {cfg['type']!r}"):
+        return registry.build(kind, cfg["type"], cfg)
 
 
 def _source_and_parser(
     settings: Settings, registry: PluginRegistry, path: str | None = None
 ) -> tuple[DocumentSource, Parser]:
-    """Build the parser, then the source. When the parser knows which file types it handles
-    (``type: auto``) and a local source has no extension filter, the source lists only those
-    types — an image or a Makefile in the folder is skipped, not reported as a failure."""
-    p = settings.pipeline
-    parser: Parser = _build(registry, "parser", p.parser.model_dump())
-    src_cfg: dict[str, Any] = (
-        p.source.model_dump() if path is None else {"type": "local", "path": path}
-    )
-    supported = getattr(parser, "supported_extensions", None)
-    if src_cfg["type"] == "local" and not src_cfg.get("extensions") and supported:
-        src_cfg["extensions"] = list(supported)
-    return _build(registry, "source", src_cfg), parser
+    with _config_errors():
+        return build_source_and_parser(settings, registry, path)
 
 
 def _collection(settings: Settings) -> str:
-    return str(getattr(settings.pipeline.store, "collection", "") or "default")
+    return collection_name(settings)
 
 
-async def _indexer(
-    settings: Settings, registry: PluginRegistry, state: SQLiteStateStore
-) -> IncrementalIndexer:
-    """Build every stage from config and make sure the vector collection exists (with the
-    embedder's size + model) — ``sync()`` itself never creates it."""
-    p = settings.pipeline
-    source, parser = _source_and_parser(settings, registry)
-    embedder = _build(registry, "embedder", p.embedder.model_dump())
-    store = _build(registry, "store", p.store.model_dump())
-    await store.ensure_collection(embedder.dim, embedder.model_version)
-    return IncrementalIndexer(
-        state,
-        source=source,
-        parser=parser,
-        chunker=_build(registry, "chunker", p.chunker.model_dump()),
-        extractor=_build(registry, "metadata", p.metadata.model_dump()),
-        embedder=embedder,
-        store=store,
-        collection=_collection(settings),
-    )
+def _pipeline(settings: Settings, registry: PluginRegistry, state: SQLiteStateStore) -> Pipeline:
+    with _config_errors():
+        return Pipeline.from_settings(settings, registry, state)
 
 
 def _open_state(settings: Settings) -> SQLiteStateStore:
@@ -128,15 +129,89 @@ def _open_state(settings: Settings) -> SQLiteStateStore:
 
 
 # ---------------------------------------------------------------------------
+# live progress
+# ---------------------------------------------------------------------------
+
+
+def _one_line(text: str) -> str:
+    return " ".join(text.splitlines())
+
+
+class ProgressPrinter:
+    """Progress subscriber: one plain line per event on stderr (no ANSI — safe to pipe).
+    Stage timings are buffered per document and printed with its result line."""
+
+    def __init__(self, stream: TextIO | None = None) -> None:
+        self._stream = stream  # None = whatever sys.stderr is at write time
+        self._stages: dict[str, list[StageFinished]] = {}
+
+    def _print(self, line: str) -> None:
+        print(line, file=self._stream if self._stream is not None else sys.stderr, flush=True)
+
+    def __call__(self, event: Event) -> None:
+        if isinstance(event, PlanReady):
+            parts = [
+                (event.added, "added"),
+                (event.modified, "modified"),
+                (event.moved, "moved"),
+                (event.retried, "retried"),
+                (event.unchanged, "unchanged"),
+                (event.deleted, "deleted"),
+            ]
+            text = " · ".join(f"{n} {label}" for n, label in parts if n)
+            self._print(f"plan: {text or 'nothing to do'}")
+        elif isinstance(event, DocStarted):
+            self._print(f"→ [{event.index}/{event.total}] {_one_line(event.path)}")
+        elif isinstance(event, StageFinished):
+            self._stages.setdefault(event.path, []).append(event)
+        elif isinstance(event, DocFinished):
+            stages = " · ".join(
+                f"{s.stage} {s.seconds:.1f}s"
+                + (f" ({s.count})" if s.stage in ("chunk", "embed") and s.count else "")
+                for s in self._stages.pop(event.path, [])
+            )
+            self._print(f"  ✓ {event.outcome:<9} {stages}   {event.seconds:.1f}s")
+        elif isinstance(event, DocFailed):
+            self._stages.pop(event.path, None)
+            self._print(f"  ✗ failed at {event.stage}: {_one_line(event.error)}")
+        elif isinstance(event, DocDeleted):
+            self._print(f"  ✗ {'deleted':<9} {_one_line(event.path)} ({event.vectors} vectors)")
+        elif isinstance(event, JanitorFinished):
+            parts = [
+                (event.orphans_deleted, "orphans deleted"),
+                (event.backfilled, "backfilled"),
+                (event.stale_repaired, "stale repaired"),
+            ]
+            self._print("janitor: " + " · ".join(f"{n} {label}" for n, label in parts if n))
+
+
+# ---------------------------------------------------------------------------
 # ingest / status / clean
 # ---------------------------------------------------------------------------
 
 
-async def _ingest(settings: Settings, registry: PluginRegistry, force: bool) -> int:
+async def _ingest(
+    settings: Settings, registry: PluginRegistry, force: bool, quiet: bool = False
+) -> int:
     with _open_state(settings) as state:
-        indexer = await _indexer(settings, registry, state)
+        pipeline = _pipeline(settings, registry, state)
+        runner = AsyncioJobRunner()
+        runner.subscribe(LogfireRecorder())
+        if not quiet:
+            runner.subscribe(ProgressPrinter())
+        job = runner.submit(pipeline, allow_wipe=force)
         try:
-            report: SyncReport = await indexer.sync(allow_wipe=force)
+            job = await runner.wait(job.id)
+        except asyncio.CancelledError:  # Ctrl-C: stop the job too, then exit 130 upstream
+            runner.cancel(job.id)
+            raise
+        if job.state == "cancelled":
+            raise KeyboardInterrupt
+        try:
+            if job.error is not None:
+                raise job.error
+            assert job.report is not None
+            report: RunReport = job.report
         except CollectionLockedError:
             _err(
                 f"another ingest is already running on collection {_collection(settings)!r} "
@@ -157,7 +232,7 @@ async def _ingest(settings: Settings, registry: PluginRegistry, force: bool) -> 
     return 0
 
 
-def _print_sync(r: SyncReport, total: int) -> None:
+def _print_sync(r: RunReport, total: int) -> None:
     if not (r.added or r.modified or r.moved or r.deleted or r.errors):
         print(f"nothing changed — index is up to date ({total} documents)")
         return
@@ -197,9 +272,9 @@ async def _clean(settings: Settings, registry: PluginRegistry) -> int:
         print("nothing indexed yet — nothing to clean")
         return 0
     with _open_state(settings) as state:
-        indexer = await _indexer(settings, registry, state)
+        pipeline = _pipeline(settings, registry, state)
         try:
-            r: JanitorReport = await indexer.reconcile()
+            r: JanitorReport = await pipeline.clean()
         except CollectionLockedError:
             _err("an ingest is running on this collection — run clean after it finishes")
             return 1
@@ -420,6 +495,7 @@ def _parser() -> argparse.ArgumentParser:
 
     ing = sub.add_parser("ingest", help="index new/changed documents, remove deleted ones")
     ing.add_argument("--force", action="store_true", help="allow deleting most or all of the index")
+    ing.add_argument("--quiet", action="store_true", help="no live progress, just the summary")
     sub.add_parser("status", help="show what is indexed")
     sub.add_parser("clean", help="repair the index: orphans, missing vectors, crashed runs")
 
@@ -465,7 +541,7 @@ def main(argv: Sequence[str] | None = None, *, registry: PluginRegistry | None =
 
     try:
         if args.command == "ingest":
-            return asyncio.run(_ingest(settings, reg, args.force))
+            return asyncio.run(_ingest(settings, reg, args.force, args.quiet))
         if args.command == "status":
             return _status(settings)
         if args.command == "clean":

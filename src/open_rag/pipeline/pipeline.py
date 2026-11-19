@@ -27,7 +27,7 @@ from open_rag.interfaces.state import StateStore
 from open_rag.interfaces.store import VectorStore
 from open_rag.registry.registry import PluginRegistry
 
-__all__ = ["Pipeline", "RunReport"]
+__all__ = ["Pipeline", "RunReport", "build_source_and_parser", "collection_name"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,6 +81,28 @@ def _build(registry: PluginRegistry, kind: str, cfg: dict[str, Any]) -> Any:  # 
     return registry.build(kind, cfg["type"], cfg)
 
 
+def build_source_and_parser(
+    settings: Settings, registry: PluginRegistry, path: str | None = None
+) -> tuple[DocumentSource, Parser]:
+    """Build the parser, then the source (``path`` overrides it with a local folder). When the
+    parser knows which file types it handles (``type: auto``) and a local source has no
+    extension filter, the source lists only those types — an image or a Makefile in the folder
+    is skipped, not a failure."""
+    p = settings.pipeline
+    parser: Parser = _build(registry, "parser", p.parser.model_dump())
+    src_cfg: dict[str, Any] = (
+        p.source.model_dump() if path is None else {"type": "local", "path": path}
+    )
+    supported = getattr(parser, "supported_extensions", None)
+    if src_cfg["type"] == "local" and not src_cfg.get("extensions") and supported:
+        src_cfg["extensions"] = list(supported)
+    return _build(registry, "source", src_cfg), parser
+
+
+def collection_name(settings: Settings) -> str:
+    return str(getattr(settings.pipeline.store, "collection", "") or "default")
+
+
 class Pipeline:
     """Every stage of one configured ingest, ready to run (repeatedly) against ``state``."""
 
@@ -109,24 +131,19 @@ class Pipeline:
     def from_settings(
         cls, settings: Settings, registry: PluginRegistry, state: StateStore
     ) -> Pipeline:
-        """Build every stage from config. When the parser knows which file types it handles
-        (``type: auto``) and a local source has no extension filter, the source lists only
-        those types — an image or a Makefile in the folder is skipped, not a failure."""
+        """Build every stage from config (registry lookups; ``KeyError`` for an unknown plugin,
+        ``ValidationError`` for a bad plugin config)."""
         p = settings.pipeline
-        parser: Parser = _build(registry, "parser", p.parser.model_dump())
-        src_cfg: dict[str, Any] = p.source.model_dump()
-        supported = getattr(parser, "supported_extensions", None)
-        if src_cfg["type"] == "local" and not src_cfg.get("extensions") and supported:
-            src_cfg["extensions"] = list(supported)
+        source, parser = build_source_and_parser(settings, registry)
         return cls(
             state=state,
-            source=_build(registry, "source", src_cfg),
+            source=source,
             parser=parser,
             chunker=_build(registry, "chunker", p.chunker.model_dump()),
             extractor=_build(registry, "metadata", p.metadata.model_dump()),
             embedder=_build(registry, "embedder", p.embedder.model_dump()),
             store=_build(registry, "store", p.store.model_dump()),
-            collection=str(getattr(p.store, "collection", "") or "default"),
+            collection=collection_name(settings),
         )
 
     def _indexer(self, on_event: EventSink | None) -> IncrementalIndexer:
