@@ -54,7 +54,11 @@ dev = [
 # Built-in plugins self-register via @register; external packages use these groups.
 # Targets do not exist until later milestones — entry points are metadata strings,
 # not imported at install time, so this is safe for M1.
+[project.scripts]
+openrag = "open_rag.cli:main"
+
 [project.entry-points."openrag.parsers"]
+auto = "open_rag.parsers.auto:AutoParser"
 markdown = "open_rag.parsers.markdown:MarkdownParser"
 pdf = "open_rag.parsers.pdf:PDFParser"
 html = "open_rag.parsers.html:HTMLParser"

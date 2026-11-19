@@ -212,3 +212,49 @@ def test_chunker_negative_overlap_rejected() -> None:  # edge 4.3
     for cls in (RecursiveChunkerConfig, FixedChunkerConfig):
         with pytest.raises(ValidationError):
             cls(chunk_size=64, overlap=-1)
+
+
+# ---------------------------------------------------------------------------
+# CLI milestone — state database path + `type: auto` parser
+# ---------------------------------------------------------------------------
+
+
+def test_state_path_defaults_when_omitted(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(_FAKE_YAML, encoding="utf-8")
+    assert load_settings(cfg).state.path == ".openrag/state.db"
+
+
+def test_state_path_read_from_yaml(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(_FAKE_YAML + "state:\n  path: /var/lib/openrag/s.db\n", encoding="utf-8")
+    assert load_settings(cfg).state.path == "/var/lib/openrag/s.db"
+
+
+def test_state_path_env_override(monkeypatch, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(_FAKE_YAML + "state:\n  path: from-yaml.db\n", encoding="utf-8")
+    monkeypatch.setenv("OPENRAG_STATE__PATH", "from-env.db")
+    assert load_settings(cfg).state.path == "from-env.db"
+
+
+def test_state_unknown_key_rejected(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(_FAKE_YAML + "state:\n  pth: typo.db\n", encoding="utf-8")
+    with pytest.raises(Exception, match="pth"):  # noqa: PT011
+        load_settings(cfg)
+
+
+def test_auto_parser_type_loads_with_default_routes(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(_FAKE_YAML.replace("parser:   {type: fake}", "parser:   {type: auto}"))
+    parser = load_settings(cfg).pipeline.parser
+    assert parser.type == "auto"
+    assert parser.by_extension["pdf"] == "pdf"
+
+
+def test_repo_config_yaml_uses_auto_parser_and_state_path() -> None:
+    """The shipped config.yaml picks parsers per file and sets the state database path."""
+    settings = load_settings("config.yaml")
+    assert settings.pipeline.parser.type == "auto"
+    assert settings.state.path

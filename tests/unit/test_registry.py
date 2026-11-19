@@ -138,6 +138,34 @@ def test_registry_duplicate_last_wins_warns(
     assert any("duplicate" in r.message.lower() for r in caplog.records)
 
 
+def test_registry_same_class_reregistered_is_silent(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Loading a built-in's entry point imports its module, whose ``@register`` already
+    registered it on the default registry; registering the identical spec again is not a
+    duplicate and must not warn (the CLI printed 15 such warnings per command)."""
+    reg = PluginRegistry()
+
+    class _A:
+        __config_model__ = _SyntheticConfig
+
+    reg.register("parser", "same", _A, _SyntheticConfig)
+    with caplog.at_level("WARNING", logger="open_rag.registry"):
+        reg.register("parser", "same", _A, _SyntheticConfig)
+    assert reg.get("parser", "same").cls is _A
+    assert not caplog.records
+
+
+def test_default_registry_load_plugins_is_quiet(caplog: pytest.LogCaptureFixture) -> None:
+    from open_rag.registry.registry import default_registry
+
+    with caplog.at_level("WARNING", logger="open_rag.registry"):
+        for kind in ("source", "parser", "metadata", "chunker", "embedder", "store"):
+            default_registry._loaded_kinds.discard(kind)  # force a fresh discovery pass
+            default_registry.load_plugins(kind)
+    assert not [r for r in caplog.records if "duplicate" in r.message.lower()]
+
+
 # ---------------------------------------------------------------------------
 # Edge 8.6 — unknown name (get) + fail-fast at startup (validate_pipeline)
 # ---------------------------------------------------------------------------

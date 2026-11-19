@@ -43,3 +43,6 @@ graphify-out/
 docs/
 *.md
 !README.md
+
+# OpenRAG incremental-indexing state database (config: state.path)
+.openrag/

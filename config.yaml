@@ -4,7 +4,7 @@ pipeline:
     type: local
     path: ./data
   parser:
-    type: markdown
+    type: auto          # pick the parser per file: .md .pdf .html .docx .txt
   chunker:
     type: recursive
     chunk_size: 1024
@@ -18,3 +18,7 @@ pipeline:
     host: localhost
     grpc_port: 6334
     collection: openrag
+
+# Incremental-indexing state (manifest, chunk index, locks). Keep it with the index it describes.
+state:
+  path: .openrag/state.db

@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal, Self
 
-from pydantic import BaseModel, Field, SecretStr, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
 __all__ = [
     # source
@@ -36,6 +36,7 @@ __all__ = [
     "DocxParserConfig",
     "TxtParserConfig",
     "FakeParserConfig",
+    "AutoParserConfig",
     "ParserConfig",
     # metadata
     "DefaultMetadataConfig",
@@ -57,6 +58,8 @@ __all__ = [
     "QdrantStoreConfig",
     "FakeStoreConfig",
     "StoreConfig",
+    # state
+    "StateConfig",
     # top-level
     "PipelineConfig",
 ]
@@ -131,8 +134,30 @@ class FakeParserConfig(BaseModel):
     parser_version: str = "fake:0.1"
 
 
+# Default file-extension -> parser routes for ``type: auto`` (one entry per built-in format).
+_DEFAULT_PARSER_ROUTES: dict[str, str] = {
+    "md": "markdown",
+    "markdown": "markdown",
+    "pdf": "pdf",
+    "html": "html",
+    "htm": "html",
+    "docx": "docx",
+    "txt": "txt",
+}
+
+
+class AutoParserConfig(BaseModel):
+    """Pick the parser per document from its file extension (``by_extension``: ext -> parser
+    ``type``). Routed parsers run with their default config."""
+
+    # ponytail: routed parsers use default configs; add per-format options when someone needs one
+    type: Literal["auto"] = "auto"
+    by_extension: dict[str, str] = Field(default_factory=lambda: dict(_DEFAULT_PARSER_ROUTES))
+
+
 ParserConfig = Annotated[
-    MarkdownParserConfig
+    AutoParserConfig
+    | MarkdownParserConfig
     | PdfParserConfig
     | HtmlParserConfig
     | DocxParserConfig
@@ -308,3 +333,16 @@ class PipelineConfig(BaseModel):
     chunker: ChunkerConfig
     embedder: EmbedderConfig
     store: StoreConfig
+
+
+# ---------------------------------------------------------------------------
+# State (incremental-indexing manifest)
+# ---------------------------------------------------------------------------
+
+
+class StateConfig(BaseModel):
+    """Where the SQLite state database (manifest, chunk index, locks) lives."""
+
+    model_config = ConfigDict(extra="forbid")  # a typo'd key must not silently move the db
+
+    path: str = ".openrag/state.db"

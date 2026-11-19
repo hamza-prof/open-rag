@@ -20,6 +20,26 @@ Every stage is a plugin behind an interface (`Parser`, `Chunker`, `Embedder`, `V
 `MetadataExtractor`, `DocumentSource`). New providers are added by configuration, without editing
 existing code. See `ARCHITECTURE.md`.
 
+## Command line
+
+```bash
+uv pip install -e ".[dev,parsers]"   # installs the `openrag` command
+docker compose up -d qdrant          # vector store; Ollama must be running for embeddings
+
+openrag ingest                       # index the folder in config.yaml (re-runs only touch changes)
+openrag ingest --force               # allow a run that deletes most/all of the index
+openrag status                       # what is indexed
+openrag clean                        # repair: orphan vectors, missing vectors, crashed runs
+
+# try setups on your documents without writing anything
+openrag dry-run --chunker recursive,section --chunk-size 256,512,1024
+openrag dry-run --chunk-size 256,1024 --query "how do refunds work?" \
+                --model nomic-embed-text,bge-m3-cpu@1024
+```
+
+`parser: {type: auto}` in `config.yaml` picks the parser per file (`.md .pdf .html .docx .txt`);
+`state.path` sets where the incremental-indexing database lives.
+
 ## Quickstart (planned)
 
 ```bash

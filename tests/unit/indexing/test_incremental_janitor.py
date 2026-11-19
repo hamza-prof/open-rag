@@ -8,6 +8,7 @@ orphans, backfill missing vectors by rebuilding from the manifest row, and compe
 from __future__ import annotations
 
 import hashlib
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -114,8 +115,16 @@ async def test_janitor_ignores_stale_in_progress(state, store) -> None:
     docs = [_spec("live", "/d/live.md")]
     report = await _indexer(state, FakeSource(FakeSourceConfig(docs=docs)), store).sync()
     assert report.added == 1
-    # a fresh in-flight row: never touched by the janitor
-    state.upsert_doc(_record("inflight", "/d/i.md", status="in_progress"))
+    # a fresh in-flight row: never touched by the janitor. "Fresh" means NOW — a fixed date
+    # here silently turned stale a month after it was written (the 2026-11-17 failure).
+    state.upsert_doc(
+        _record(
+            "inflight",
+            "/d/i.md",
+            status="in_progress",
+            updated_at=datetime.now(UTC).isoformat(),
+        )
+    )
     # a stale crash remnant: in_progress since 2020
     state.upsert_doc(
         _record("crashed", "/d/c.md", status="in_progress", updated_at="2020-01-01T00:00:00")

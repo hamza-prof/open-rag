@@ -1,0 +1,486 @@
+"""``openrag`` command-line interface.
+
+Commands (all read ``--config``, default ``config.yaml``):
+
+- ``ingest``   — one incremental sync of the configured folder into the vector store.
+                 Unchanged documents cost nothing; ``--force`` allows a sync that would delete
+                 most or all of the index (an empty folder, a wrong path).
+- ``status``   — what the state database says is indexed. Never creates the database.
+- ``clean``    — the janitor on its own: removes orphan vectors, rebuilds missing ones, rolls
+                 back crashed runs.
+- ``dry-run``  — try chunkers / chunk sizes / embedding models on your documents without
+                 touching the state database or the vector store. With ``--query`` it embeds
+                 everything in memory and shows which setup finds the best passages.
+
+Exit codes: 0 ok · 1 the run failed or some documents failed · 2 bad usage or config ·
+130 interrupted (Ctrl+C; safe — the next ``ingest`` finishes what was started).
+
+``main(argv, registry=...)`` takes the plugin registry as a parameter so tests can swap the
+embedder / store for in-memory doubles; the console script uses the default registry.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import math
+import sys
+import time
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from pydantic import ValidationError
+
+from open_rag.config.settings import Settings, load_settings
+from open_rag.core import Chunk, ParsedDocument
+from open_rag.embedders._errors import EmbeddingDimensionError
+from open_rag.indexing._errors import CollectionLockedError, LargeDeletionRefusedError
+from open_rag.indexing.incremental import IncrementalIndexer, JanitorReport, SyncReport
+from open_rag.indexing.state import SQLiteStateStore
+from open_rag.interfaces.parser import Parser
+from open_rag.interfaces.source import DocumentSource
+from open_rag.registry.registry import PluginRegistry, default_registry
+
+__all__ = [
+    "ChunkStats",
+    "chunk_stats",
+    "chunker_config",
+    "cosine",
+    "main",
+    "parse_all",
+    "parse_model_spec",
+]
+
+_KINDS = ("source", "parser", "metadata", "chunker", "embedder", "store")
+
+
+class _UsageError(Exception):
+    """Bad command-line input or config — exit code 2."""
+
+
+def _err(msg: str) -> None:
+    print(msg, file=sys.stderr)
+
+
+# ---------------------------------------------------------------------------
+# building the stages from config
+# ---------------------------------------------------------------------------
+
+
+def _build(registry: PluginRegistry, kind: str, cfg: dict[str, Any]) -> Any:  # noqa: ANN401
+    try:
+        return registry.build(kind, cfg["type"], cfg)
+    except KeyError as exc:
+        raise _UsageError(f"config: {exc.args[0] if exc.args else exc}") from exc
+    except ValidationError as exc:
+        raise _UsageError(f"invalid config for {kind} {cfg['type']!r}: {exc}") from exc
+
+
+def _source_and_parser(
+    settings: Settings, registry: PluginRegistry, path: str | None = None
+) -> tuple[DocumentSource, Parser]:
+    """Build the parser, then the source. When the parser knows which file types it handles
+    (``type: auto``) and a local source has no extension filter, the source lists only those
+    types — an image or a Makefile in the folder is skipped, not reported as a failure."""
+    p = settings.pipeline
+    parser: Parser = _build(registry, "parser", p.parser.model_dump())
+    src_cfg: dict[str, Any] = (
+        p.source.model_dump() if path is None else {"type": "local", "path": path}
+    )
+    supported = getattr(parser, "supported_extensions", None)
+    if src_cfg["type"] == "local" and not src_cfg.get("extensions") and supported:
+        src_cfg["extensions"] = list(supported)
+    return _build(registry, "source", src_cfg), parser
+
+
+def _collection(settings: Settings) -> str:
+    return str(getattr(settings.pipeline.store, "collection", "") or "default")
+
+
+async def _indexer(
+    settings: Settings, registry: PluginRegistry, state: SQLiteStateStore
+) -> IncrementalIndexer:
+    """Build every stage from config and make sure the vector collection exists (with the
+    embedder's size + model) — ``sync()`` itself never creates it."""
+    p = settings.pipeline
+    source, parser = _source_and_parser(settings, registry)
+    embedder = _build(registry, "embedder", p.embedder.model_dump())
+    store = _build(registry, "store", p.store.model_dump())
+    await store.ensure_collection(embedder.dim, embedder.model_version)
+    return IncrementalIndexer(
+        state,
+        source=source,
+        parser=parser,
+        chunker=_build(registry, "chunker", p.chunker.model_dump()),
+        extractor=_build(registry, "metadata", p.metadata.model_dump()),
+        embedder=embedder,
+        store=store,
+        collection=_collection(settings),
+    )
+
+
+def _open_state(settings: Settings) -> SQLiteStateStore:
+    path = Path(settings.state.path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return SQLiteStateStore(path)
+
+
+# ---------------------------------------------------------------------------
+# ingest / status / clean
+# ---------------------------------------------------------------------------
+
+
+async def _ingest(settings: Settings, registry: PluginRegistry, force: bool) -> int:
+    with _open_state(settings) as state:
+        indexer = await _indexer(settings, registry, state)
+        try:
+            report: SyncReport = await indexer.sync(allow_wipe=force)
+        except CollectionLockedError:
+            _err(
+                f"another ingest is already running on collection {_collection(settings)!r} "
+                "— wait for it to finish (a crashed run's lock expires on its own)"
+            )
+            return 1
+        except LargeDeletionRefusedError as exc:
+            _err(f"refused: {exc}")
+            _err("if this is intended (you really emptied the folder), re-run with --force")
+            return 1
+        _print_sync(report, len(state.all_doc_ids()))
+    if report.errors:
+        n = len(report.errors)
+        _err(f"{n} document{'s' if n != 1 else ''} failed:")
+        for line in report.errors:
+            _err(f"  {line}")
+        return 1
+    return 0
+
+
+def _print_sync(r: SyncReport, total: int) -> None:
+    if not (r.added or r.modified or r.moved or r.deleted or r.errors):
+        print(f"nothing changed — index is up to date ({total} documents)")
+        return
+    print(
+        f"added {r.added} · changed {r.modified} · moved {r.moved} · "
+        f"deleted {r.deleted} · unchanged {r.unchanged}"
+    )
+    print(
+        f"embedded {r.embedded} chunks · removed {r.removed_vectors} vectors · "
+        f"{total} documents indexed"
+    )
+
+
+def _status(settings: Settings) -> int:
+    path = Path(settings.state.path)
+    print(f"state: {path}")
+    print(f"collection: {_collection(settings)}")
+    if not path.exists():
+        print("nothing indexed yet — run `openrag ingest`")
+        return 0
+    with SQLiteStateStore(path) as state:
+        records = [r for d in state.all_doc_ids() if (r := state.get(d)) is not None]
+    in_progress = sum(1 for r in records if r.status == "in_progress")
+    print(f"documents: {len(records)}")
+    print(f"chunks: {sum(len(r.chunk_ids) for r in records)}")
+    print(
+        f"in progress: {in_progress}"
+        + ("  (the next ingest finishes these)" if in_progress else "")
+    )
+    if records:
+        print(f"last update: {max(r.updated_at for r in records)}")
+    return 0
+
+
+async def _clean(settings: Settings, registry: PluginRegistry) -> int:
+    if not Path(settings.state.path).exists():
+        print("nothing indexed yet — nothing to clean")
+        return 0
+    with _open_state(settings) as state:
+        indexer = await _indexer(settings, registry, state)
+        try:
+            r: JanitorReport = await indexer.reconcile()
+        except CollectionLockedError:
+            _err("an ingest is running on this collection — run clean after it finishes")
+            return 1
+    print(
+        f"removed {r.orphans_deleted} orphan vectors · rebuilt {r.backfilled_docs} documents "
+        f"({r.backfilled_vectors} vectors) · rolled back {r.stale_repaired} crashed runs"
+    )
+    for line in r.errors:
+        _err(f"  {line}")
+    return 1 if r.errors else 0
+
+
+# ---------------------------------------------------------------------------
+# dry-run
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class ChunkStats:
+    """What one chunking setup produced over all parsed documents."""
+
+    chunks: int = 0
+    avg_tokens: float = 0.0
+    min_tokens: int = 0
+    max_tokens: int = 0
+    items: list[Chunk] = field(default_factory=list)
+
+
+def _tokens(c: Chunk) -> int:
+    return c.token_count if c.token_count is not None else len(c.text.split())
+
+
+def chunk_stats(parsed: list[ParsedDocument], chunker: Any) -> ChunkStats:  # noqa: ANN401
+    items = [c for doc in parsed for c in chunker.chunk(doc)]
+    if not items:
+        return ChunkStats()
+    toks = [_tokens(c) for c in items]
+    return ChunkStats(len(items), sum(toks) / len(toks), min(toks), max(toks), items)
+
+
+def chunker_config(name: str, size: int, overlap: int | None) -> dict[str, Any]:
+    """Config for chunker ``name`` at ``size`` tokens. ``section`` has no overlap; the others
+    default to an eighth of the size (1024 -> 128, the shipped default)."""
+    if name == "section":
+        return {"type": name, "max_chunk_size": size}
+    return {"type": name, "chunk_size": size, "overlap": size // 8 if overlap is None else overlap}
+
+
+def parse_model_spec(spec: str) -> tuple[str, int | None]:
+    """``name`` or ``name@dim`` (``@`` because Ollama tags already use ``:``)."""
+    name, sep, dim = spec.rpartition("@") if "@" in spec else (spec, "", "")
+    if not name:
+        raise ValueError(f"bad model {spec!r}: expected NAME or NAME@DIM")
+    if not sep:
+        return name, None
+    if not dim.isdigit() or int(dim) <= 0:
+        raise ValueError(f"bad model {spec!r}: DIM must be a positive whole number")
+    return name, int(dim)
+
+
+def cosine(a: Sequence[float], b: Sequence[float]) -> float:
+    na = math.sqrt(sum(x * x for x in a))
+    nb = math.sqrt(sum(y * y for y in b))
+    if not na or not nb:
+        return 0.0
+    return sum(x * y for x, y in zip(a, b, strict=False)) / (na * nb)
+
+
+async def parse_all(
+    settings: Settings, registry: PluginRegistry, path: str | None
+) -> tuple[list[ParsedDocument], list[str]]:
+    """Parse every listed document once. Failures are collected, never fatal."""
+    source, parser = _source_and_parser(settings, registry, path)
+    parsed: list[ParsedDocument] = []
+    errors: list[str] = []
+    async for ref in source.list_documents():
+        try:
+            parsed.append(parser.parse(ref, source.read(ref)))
+        except Exception as exc:
+            errors.append(f"{ref.path}: {exc}")
+    return parsed, errors
+
+
+def _csv(value: str) -> list[str]:
+    return [v.strip() for v in value.split(",") if v.strip()]
+
+
+def _sizes(value: str) -> list[int]:
+    try:
+        sizes = [int(v) for v in _csv(value)]
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"sizes must be whole numbers: {value!r}") from exc
+    if not sizes or any(s <= 0 for s in sizes):
+        raise argparse.ArgumentTypeError(f"sizes must be positive: {value!r}")
+    return sizes
+
+
+def _preview(text: str, n: int = 100) -> str:
+    flat = " ".join(text.split())
+    return flat if len(flat) <= n else flat[: n - 1] + "…"
+
+
+async def _dry_run(args: argparse.Namespace, settings: Settings, registry: PluginRegistry) -> int:
+    p = settings.pipeline
+    names = args.chunker or [p.chunker.type]
+    default_size = getattr(p.chunker, "chunk_size", None) or getattr(
+        p.chunker, "max_chunk_size", 1024
+    )
+    sizes = args.chunk_size or [default_size]
+    for name in names:  # an unknown chunker is a typo — fail before doing any work
+        if name not in registry.names("chunker"):
+            raise _UsageError(
+                f"unknown chunker {name!r}; available: {sorted(registry.names('chunker'))}"
+            )
+    try:
+        models: list[tuple[str | None, int | None]] = [
+            parse_model_spec(m) for m in args.model or []
+        ]
+    except ValueError as exc:
+        raise _UsageError(str(exc)) from exc
+    if models and not args.query:
+        _err("note: --model only matters with --query (it is used to rank passages)")
+
+    parsed, errors = await parse_all(settings, registry, args.path)
+    for line in errors:
+        _err(f"could not parse {line}")
+    if not parsed:
+        _err("no documents could be parsed — nothing to compare")
+        return 1
+    n = len(parsed)
+    print(
+        f"parsed {n} document{'s' if n != 1 else ''}"
+        + (f" ({len(errors)} failed)" if errors else "")
+    )
+    print("nothing is written: no state database, no vector store\n")
+
+    setups: list[tuple[str, ChunkStats]] = []
+    print(f"{'setup':<32}{'chunks':>8}{'avg tok':>9}{'min':>6}{'max':>6}")
+    for name in names:
+        for size in sizes:
+            label = f"{name} size={size}"
+            try:
+                chunker = registry.build("chunker", name, chunker_config(name, size, args.overlap))
+            except ValidationError as exc:
+                reason = exc.errors()[0]["msg"] if exc.errors() else str(exc)
+                print(f"{label:<32}  skipped: {reason}")
+                continue
+            st = chunk_stats(parsed, chunker)
+            setups.append((label, st))
+            print(
+                f"{label:<32}{st.chunks:>8}{st.avg_tokens:>9.0f}{st.min_tokens:>6}{st.max_tokens:>6}"
+            )
+            for c in st.items[: args.show]:
+                print(f"    · {_preview(c.text)}")
+
+    if args.query:
+        failed = await _rank(args, settings, registry, setups, models or [(None, None)])
+        return 1 if failed else 0
+    return 0
+
+
+async def _rank(
+    args: argparse.Namespace,
+    settings: Settings,
+    registry: PluginRegistry,
+    setups: list[tuple[str, ChunkStats]],
+    models: list[tuple[str | None, int | None]],
+) -> int:
+    """Embed every setup's chunks + the query in memory and print the top-k passages.
+    A model/setup that fails to embed is reported and skipped — the rest of the comparison
+    still runs. Returns how many model/setup pairs failed."""
+    failed = 0
+    base = settings.pipeline.embedder.model_dump()
+    for model, dim in models:
+        cfg = dict(base)
+        if model is not None:
+            cfg["model"] = model
+        if dim is not None:
+            cfg["dim"] = dim
+        embedder = _build(registry, "embedder", cfg)
+        print(f'\nquery: "{args.query}" · model: {embedder.model_version}')
+        for label, st in setups:
+            if not st.items:
+                continue
+            t0 = time.perf_counter()
+            try:
+                vecs = await embedder.embed([c.text for c in st.items] + [args.query])
+            except EmbeddingDimensionError as exc:
+                _err(f"  {exc} — pass the model's real size as --model NAME@DIM")
+                failed += 1
+                break  # every setup would fail the same way for this model
+            except Exception as exc:  # one provider error must not end the comparison
+                _err(f"  {embedder.model_version} · {label}: embedding failed: {exc}")
+                failed += 1
+                continue
+            secs = time.perf_counter() - t0
+            q = vecs[-1].values
+            scored = sorted(
+                ((cosine(q, v.values), c) for v, c in zip(vecs[:-1], st.items, strict=True)),
+                key=lambda sc: sc[0],
+                reverse=True,
+            )
+            print(f"  {label} ({len(st.items)} chunks embedded in {secs:.1f}s)")
+            for i, (score, c) in enumerate(scored[: args.top_k], 1):
+                print(f"    {i}. {score:.3f}  {Path(c.source or '').name}  {_preview(c.text, 80)}")
+    return failed
+
+
+# ---------------------------------------------------------------------------
+# entry
+# ---------------------------------------------------------------------------
+
+
+def _parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(prog="openrag", description="OpenRAG ingestion CLI")
+    ap.add_argument("--config", default="config.yaml", help="config file (default: config.yaml)")
+    sub = ap.add_subparsers(dest="command")
+
+    ing = sub.add_parser("ingest", help="index new/changed documents, remove deleted ones")
+    ing.add_argument("--force", action="store_true", help="allow deleting most or all of the index")
+    sub.add_parser("status", help="show what is indexed")
+    sub.add_parser("clean", help="repair the index: orphans, missing vectors, crashed runs")
+
+    dry = sub.add_parser(
+        "dry-run", help="compare chunking setups / embedding models; writes nothing"
+    )
+    dry.add_argument("--path", help="folder to test on (default: the configured source folder)")
+    dry.add_argument("--chunker", type=_csv, help="comma list, e.g. recursive,fixed,section")
+    dry.add_argument(
+        "--chunk-size", type=_sizes, help="comma list of token sizes, e.g. 256,512,1024"
+    )
+    dry.add_argument(
+        "--overlap", type=int, help="overlap tokens (default: size/8; section ignores it)"
+    )
+    dry.add_argument("--query", help="a question to rank passages with (embeds in memory)")
+    dry.add_argument(
+        "--model", type=_csv, help="comma list of embedding models, NAME or NAME@DIM (with --query)"
+    )
+    dry.add_argument("--top-k", type=int, default=3, help="passages to show per setup (default 3)")
+    dry.add_argument("--show", type=int, default=0, help="print the first N chunks of each setup")
+    return ap
+
+
+def main(argv: Sequence[str] | None = None, *, registry: PluginRegistry | None = None) -> int:
+    ap = _parser()
+    args = ap.parse_args(argv)
+    if args.command is None:
+        ap.print_help()
+        return 2
+    reg = registry if registry is not None else default_registry
+    for kind in _KINDS:
+        reg.load_plugins(kind)
+
+    config = Path(args.config)
+    if not config.is_file():
+        _err(f"config file not found: {config} (pass --config PATH)")
+        return 2
+    try:
+        settings = load_settings(config)
+    except (ValueError, ValidationError) as exc:
+        _err(f"invalid config {config}: {exc}")
+        return 2
+
+    try:
+        if args.command == "ingest":
+            return asyncio.run(_ingest(settings, reg, args.force))
+        if args.command == "status":
+            return _status(settings)
+        if args.command == "clean":
+            return asyncio.run(_clean(settings, reg))
+        return asyncio.run(_dry_run(args, settings, reg))
+    except KeyboardInterrupt:
+        _err("interrupted — safe to re-run; the next ingest finishes what was started")
+        return 130
+    except _UsageError as exc:
+        _err(str(exc))
+        return 2
+    except Exception as exc:
+        _err(f"error: {type(exc).__name__}: {exc}")
+        return 1
+
+
+if __name__ == "__main__":  # pragma: no cover
+    sys.exit(main())

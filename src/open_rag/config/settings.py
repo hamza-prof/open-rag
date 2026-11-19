@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from pydantic import ValidationError
+from pydantic import Field, ValidationError
 from pydantic_settings import (
     BaseSettings,
     PydanticBaseSettingsSource,
@@ -27,7 +27,7 @@ from pydantic_settings import (
     YamlConfigSettingsSource,
 )
 
-from open_rag.config.models import PipelineConfig
+from open_rag.config.models import PipelineConfig, StateConfig
 
 __all__ = ["Settings", "load_settings"]
 
@@ -35,7 +35,7 @@ __all__ = ["Settings", "load_settings"]
 # stage -> valid discriminator `type` literals (kept in sync with config.models unions)
 _VALID_TYPES: dict[str, list[str]] = {
     "source": ["local", "upload", "fake"],
-    "parser": ["markdown", "pdf", "html", "docx", "txt", "fake"],
+    "parser": ["auto", "markdown", "pdf", "html", "docx", "txt", "fake"],
     "metadata": ["default", "fake"],
     "chunker": ["recursive", "fixed", "section", "semantic", "fake"],
     "embedder": ["ollama", "openai", "fake"],
@@ -54,6 +54,7 @@ class Settings(BaseSettings):
     )
 
     pipeline: PipelineConfig
+    state: StateConfig = Field(default_factory=StateConfig)
 
     @classmethod
     def settings_customise_sources(

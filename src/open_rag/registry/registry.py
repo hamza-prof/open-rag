@@ -76,9 +76,12 @@ class PluginRegistry:
         """Register ``cls`` under ``(kind, name)``. Duplicate ``(kind, name)`` logs a warning and
         keeps the last registration."""
         key = (kind, name)
-        if key in self._specs:
+        spec = PluginSpec(cls=cls, config_model=config_model)
+        # The identical spec again (a built-in's @register + its own entry point) is not a
+        # duplicate; only a *different* class under the same name warrants the warning.
+        if key in self._specs and self._specs[key] != spec:
             _log.warning("duplicate plugin %s/%s — last registration wins", kind, name)
-        self._specs[key] = PluginSpec(cls=cls, config_model=config_model)
+        self._specs[key] = spec
 
     def load_plugins(self, kind: str) -> None:
         """Discover external plugins for ``kind`` via entry points. Idempotent per kind. A broken
