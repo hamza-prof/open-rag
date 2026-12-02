@@ -258,3 +258,63 @@ def test_repo_config_yaml_uses_auto_parser_and_state_path() -> None:
     settings = load_settings("config.yaml")
     assert settings.pipeline.parser.type == "auto"
     assert settings.state.path
+
+
+# ---------------------------------------------------------------------------
+# Multi-vector-store config models + SecretStr masking
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("store_yaml", "expected_type", "expected_collection"),
+    [
+        ("{type: chroma}", "chroma", "openrag"),
+        ("{type: chroma, collection: docs, ephemeral: true}", "chroma", "docs"),
+        (
+            "{type: pgvector, dsn: 'postgresql://u:s3cr3t@localhost/db', collection: docs}",
+            "pgvector",
+            "docs",
+        ),
+        ("{type: weaviate, collection: Docs}", "weaviate", "Docs"),
+        ("{type: milvus, collection: docs}", "milvus", "docs"),
+        ("{type: lancedb, collection: docs}", "lancedb", "docs"),
+        (
+            "{type: pinecone, api_key: 'pc-secret', index_name: my-idx, namespace: prod}",
+            "pinecone",
+            "my-idx:prod",
+        ),
+    ],
+)
+def test_store_configs_load_via_discriminated_union(
+    tmp_path, store_yaml, expected_type, expected_collection
+) -> None:  # type: ignore[no-untyped-def]
+    from open_rag.pipeline.pipeline import collection_name
+
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(_FAKE_YAML.replace("store:    {type: fake}", f"store:    {store_yaml}"))
+    settings = load_settings(cfg)
+    assert settings.pipeline.store.type == expected_type
+    assert collection_name(settings) == expected_collection
+
+
+def test_store_config_secrets_never_leak() -> None:
+    from open_rag.config.models import (
+        LanceDBStoreConfig,
+        MilvusStoreConfig,
+        PgVectorStoreConfig,
+        PineconeStoreConfig,
+        WeaviateStoreConfig,
+    )
+
+    secret = "super-secret-token-99"
+    configs = [
+        PgVectorStoreConfig(dsn=SecretStr(f"postgresql://u:{secret}@localhost/db")),
+        WeaviateStoreConfig(api_key=SecretStr(secret)),
+        MilvusStoreConfig(token=SecretStr(secret)),
+        LanceDBStoreConfig(api_key=SecretStr(secret)),
+        PineconeStoreConfig(api_key=SecretStr(secret), index_name="idx"),
+    ]
+    for c in configs:
+        assert secret not in repr(c)
+        assert secret not in c.model_dump_json()
+        assert secret not in str(c.model_dump())

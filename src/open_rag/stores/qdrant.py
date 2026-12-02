@@ -25,6 +25,11 @@ from open_rag.config.models import QdrantStoreConfig
 from open_rag.core import ScoredDoc, Vector
 from open_rag.registry.registry import register
 from open_rag.stores import _qdrant_internal as _qi
+from open_rag.stores._base import (
+    normalize_cosine_similarity,
+    run_with_retry,
+    validate_upsert_batch,
+)
 from open_rag.stores._errors import StoreDimensionError, StoreMetadataError
 from open_rag.stores._qdrant_internal import _PAYLOAD_INDEXES, point_id, transpile_filter
 
@@ -136,21 +141,14 @@ class QdrantVectorStore:
         return self._client
 
     async def _run(self, op: Callable[[AsyncQdrantClient], Awaitable[_T]]) -> _T:
-        """Run one client op under the retry policy (D8). Success exits the loop; a
-        retryable failure schedules the next attempt; anything else, or exhaustion,
-        re-raises as-is."""
-        from tenacity import AsyncRetrying, retry_if_exception, stop_after_attempt, wait_exponential
-
+        """Run one client op under the retry policy (D8)."""
         client = self._get_client()
-        async for attempt in AsyncRetrying(
-            stop=stop_after_attempt(_MAX_ATTEMPTS),
-            retry=retry_if_exception(_is_retryable),
-            wait=wait_exponential(multiplier=_WAIT_BASE, exp_base=2),
-            reraise=True,
-        ):
-            with attempt:
-                return await op(client)
-        raise AssertionError("unreachable")  # reraise=True: exhaustion raises, never arrives
+        return await run_with_retry(
+            lambda: op(client),
+            is_retryable=_is_retryable,
+            max_attempts=_MAX_ATTEMPTS,
+            wait_base=_WAIT_BASE,
+        )
 
     # -- collection gate (D5/D6) -----------------------------------------
 
@@ -224,29 +222,8 @@ class QdrantVectorStore:
     # -- write path (D9) --------------------------------------------------
 
     async def upsert(self, vectors: list[Vector], payloads: list[dict[str, Any]]) -> None:
-        if not vectors:
+        if not validate_upsert_batch(vectors, payloads, self._gate):
             return
-        if len(vectors) != len(payloads):
-            raise ValueError(f"upsert: {len(vectors)} vectors != {len(payloads)} payloads")
-        dims = {v.embed_dims for v in vectors}
-        models_ = {v.embed_model for v in vectors}
-        if len(dims) > 1:
-            raise StoreDimensionError(f"upsert: non-uniform embed_dims {sorted(dims)} in one batch")
-        if len(models_) > 1:
-            raise StoreMetadataError(
-                f"upsert: non-uniform embed_model {sorted(models_)} in one batch"
-            )
-        if self._gate is not None:
-            gate_dim, gate_model = self._gate
-            if next(iter(dims)) != gate_dim:
-                raise StoreDimensionError(
-                    f"upsert dim {next(iter(dims))} != ensure_collection dim {gate_dim}"
-                )
-            if next(iter(models_)) != gate_model:
-                raise StoreMetadataError(
-                    f"upsert model {next(iter(models_))!r} != ensure_collection model "
-                    f"{gate_model!r}"
-                )
         import qdrant_client.models as m
 
         name = self._cfg.collection
@@ -357,7 +334,7 @@ class QdrantVectorStore:
             out.append(
                 ScoredDoc(
                     chunk_id=chunk_id,
-                    score=(pt.score + 1) / 2,  # cosine [-1,1] -> [0,1]
+                    score=normalize_cosine_similarity(pt.score),  # cosine [-1,1] -> [0,1]
                     payload=payload,
                     distance=float(pt.score),  # raw, un-normalized
                 )

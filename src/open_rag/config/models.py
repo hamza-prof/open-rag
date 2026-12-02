@@ -56,6 +56,12 @@ __all__ = [
     "EmbedderConfig",
     # store
     "QdrantStoreConfig",
+    "ChromaStoreConfig",
+    "PgVectorStoreConfig",
+    "WeaviateStoreConfig",
+    "MilvusStoreConfig",
+    "LanceDBStoreConfig",
+    "PineconeStoreConfig",
     "FakeStoreConfig",
     "StoreConfig",
     # state
@@ -314,11 +320,90 @@ class QdrantStoreConfig(BaseModel):
     quantization: Literal["scalar", "none"] = "scalar"
 
 
+class ChromaStoreConfig(BaseModel):
+    """Chroma store config — persistent local folder (default), ephemeral, or HTTP server."""
+
+    type: Literal["chroma"] = "chroma"
+    collection: str = "openrag"
+    path: str | None = ".openrag/chroma"
+    host: str | None = None
+    port: int = 8000
+    ssl: bool = False
+    ephemeral: bool = False
+
+
+class PgVectorStoreConfig(BaseModel):
+    """PostgreSQL + pgvector store config. ``dsn`` is a ``SecretStr`` (never leaks passwords)."""
+
+    type: Literal["pgvector"] = "pgvector"
+    dsn: SecretStr
+    collection: str = "openrag"
+    schema_name: str = "public"
+    hnsw_m: int = 16
+    hnsw_ef_construction: int = 64
+
+
+class WeaviateStoreConfig(BaseModel):
+    """Weaviate v4 store config (local or Weaviate Cloud)."""
+
+    type: Literal["weaviate"] = "weaviate"
+    url: str = "http://localhost:8080"
+    grpc_port: int = 50051
+    api_key: SecretStr | None = None
+    collection: str = "Openrag"
+
+
+class MilvusStoreConfig(BaseModel):
+    """Milvus / Milvus Lite store config (local ``.db`` file or remote URI)."""
+
+    type: Literal["milvus"] = "milvus"
+    uri: str = ".openrag/milvus.db"
+    token: SecretStr | None = None
+    collection: str = "openrag"
+    consistency_level: Literal["Strong", "Session", "Bounded", "Eventually"] = "Strong"
+
+
+class LanceDBStoreConfig(BaseModel):
+    """LanceDB store config (embedded local directory or LanceDB Cloud URI)."""
+
+    type: Literal["lancedb"] = "lancedb"
+    uri: str = ".openrag/lancedb"
+    api_key: SecretStr | None = None
+    region: str | None = None
+    collection: str = "openrag"
+
+
+class PineconeStoreConfig(BaseModel):
+    """Pinecone serverless store config. Exposes ``collection`` as ``{index_name}:{namespace}``."""
+
+    type: Literal["pinecone"] = "pinecone"
+    api_key: SecretStr
+    index_name: str
+    namespace: str = "default"
+    host: str | None = None
+    cloud: str = "aws"
+    region: str = "us-east-1"
+
+    @property
+    def collection(self) -> str:
+        return f"{self.index_name}:{self.namespace}"
+
+
 class FakeStoreConfig(BaseModel):
     type: Literal["fake"] = "fake"
 
 
-StoreConfig = Annotated[QdrantStoreConfig | FakeStoreConfig, Field(discriminator="type")]
+StoreConfig = Annotated[
+    QdrantStoreConfig
+    | ChromaStoreConfig
+    | PgVectorStoreConfig
+    | WeaviateStoreConfig
+    | MilvusStoreConfig
+    | LanceDBStoreConfig
+    | PineconeStoreConfig
+    | FakeStoreConfig,
+    Field(discriminator="type"),
+]
 
 
 # ---------------------------------------------------------------------------

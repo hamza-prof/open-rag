@@ -1,4 +1,4 @@
-"""VectorStore plugins: qdrant (M9)."""
+"""VectorStore plugins: qdrant, chroma, pgvector, weaviate, milvus, lancedb, pinecone."""
 
 from open_rag.stores._errors import StoreDimensionError, StoreMetadataError
 

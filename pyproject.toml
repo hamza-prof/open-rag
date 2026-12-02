@@ -41,6 +41,23 @@ parsers = [
   "beautifulsoup4",
   "lxml",
 ]
+# Optional vector database SDKs — lazy-imported by each store plugin so base installs stay light.
+chroma = ["chromadb>=0.5"]
+pgvector = ["psycopg[binary,pool]>=3.1", "pgvector>=0.3"]
+weaviate = ["weaviate-client>=4.0"]
+milvus = ["pymilvus>=2.4"]
+lancedb = ["lancedb>=0.15", "pyarrow>=15"]
+pinecone = ["pinecone>=5.0"]
+stores = [
+  "chromadb>=0.5",
+  "psycopg[binary,pool]>=3.1",
+  "pgvector>=0.3",
+  "weaviate-client>=4.0",
+  "pymilvus>=2.4",
+  "lancedb>=0.15",
+  "pyarrow>=15",
+  "pinecone>=5.0",
+]
 dev = [
   "pytest>=8",
   "pytest-asyncio>=0.24",
@@ -83,6 +100,12 @@ openai = "open_rag.embedders.openai:OpenAIEmbedder"
 
 [project.entry-points."openrag.stores"]
 qdrant = "open_rag.stores.qdrant:QdrantVectorStore"
+chroma = "open_rag.stores.chroma:ChromaVectorStore"
+pgvector = "open_rag.stores.pgvector:PgVectorStore"
+weaviate = "open_rag.stores.weaviate:WeaviateVectorStore"
+milvus = "open_rag.stores.milvus:MilvusVectorStore"
+lancedb = "open_rag.stores.lancedb:LanceDBVectorStore"
+pinecone = "open_rag.stores.pinecone:PineconeVectorStore"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/open_rag"]
@@ -116,6 +139,14 @@ module = [
   "bs4.*",
   "docx.*",
   "grpc.*",  # qdrant-client dep; no stubs installed
+  "chromadb.*",
+  "psycopg.*",
+  "pgvector.*",
+  "weaviate.*",
+  "pymilvus.*",
+  "lancedb.*",
+  "pyarrow.*",
+  "pinecone.*",
 ]
 ignore_missing_imports = true
 

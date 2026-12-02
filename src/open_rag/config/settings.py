@@ -39,7 +39,7 @@ _VALID_TYPES: dict[str, list[str]] = {
     "metadata": ["default", "fake"],
     "chunker": ["recursive", "fixed", "section", "semantic", "fake"],
     "embedder": ["ollama", "openai", "fake"],
-    "store": ["qdrant", "fake"],
+    "store": ["qdrant", "chroma", "pgvector", "weaviate", "milvus", "lancedb", "pinecone", "fake"],
 }
 
 
