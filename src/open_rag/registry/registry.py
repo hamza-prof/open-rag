@@ -44,6 +44,8 @@ _PLURAL: dict[str, str] = {
     "chunker": "chunkers",
     "embedder": "embedders",
     "store": "stores",
+    "generator": "generators",
+    "evaluator": "evaluators",
 }
 
 # (settings.pipeline attr, registry kind) for every stage — attr == kind for all six.

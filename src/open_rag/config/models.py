@@ -64,6 +64,16 @@ __all__ = [
     "PineconeStoreConfig",
     "FakeStoreConfig",
     "StoreConfig",
+    # generator
+    "OllamaGeneratorConfig",
+    "OpenAIGeneratorConfig",
+    "OpenRouterGeneratorConfig",
+    "FakeGeneratorConfig",
+    "GeneratorConfig",
+    # evaluator
+    "RetrievalEvaluatorConfig",
+    "FakeEvaluatorConfig",
+    "EvaluatorConfig",
     # state
     "StateConfig",
     # top-level
@@ -287,6 +297,7 @@ class OpenAIEmbedderConfig(BaseModel):
     model: str = "text-embedding-3-small"
     dim: int = 1536
     api_key: SecretStr | None = None
+    base_url: str | None = None
     max_inputs_per_request: int = 512
 
 
@@ -431,3 +442,89 @@ class StateConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")  # a typo'd key must not silently move the db
 
     path: str = ".openrag/state.db"
+
+
+# ---------------------------------------------------------------------------
+# Generator (Phase 2A drafting + Phase 2B playground/judge)
+# ---------------------------------------------------------------------------
+
+
+class OllamaGeneratorConfig(BaseModel):
+    type: Literal["ollama"] = "ollama"
+    host: str = "http://localhost:11434"
+    model: str = "llama3.2"
+    temperature: float = 0.0
+    max_tokens: int | None = None
+
+
+class OpenAIGeneratorConfig(BaseModel):
+    type: Literal["openai"] = "openai"
+    model: str = "gpt-4o-mini"
+    api_key: SecretStr | None = None
+    base_url: str | None = None
+    temperature: float = 0.0
+    max_tokens: int | None = None
+
+
+class OpenRouterGeneratorConfig(BaseModel):
+    """OpenAI-compatible generator targeting OpenRouter (free or paid models)."""
+
+    type: Literal["openrouter"] = "openrouter"
+    model: str = "openrouter/free"
+    api_key: SecretStr | None = None
+    base_url: str = "https://openrouter.ai/api/v1"
+    site_url: str | None = None
+    app_name: str = "OpenRAG"
+    temperature: float = 0.0
+    max_tokens: int | None = None
+
+
+class FakeGeneratorConfig(BaseModel):
+    type: Literal["fake"] = "fake"
+    model_version: str = "fake-gen:0.1"
+    response: str = "fake generated text"
+
+
+GeneratorConfig = Annotated[
+    OllamaGeneratorConfig | OpenAIGeneratorConfig | OpenRouterGeneratorConfig | FakeGeneratorConfig,
+    Field(discriminator="type"),
+]
+
+
+# ---------------------------------------------------------------------------
+# Evaluator (Phase 2A retrieval + Phase 2B generation)
+# ---------------------------------------------------------------------------
+
+
+class RetrievalEvaluatorConfig(BaseModel):
+    """Configuration for deterministic retrieval and chunk-quality evaluation."""
+
+    type: Literal["retrieval"] = "retrieval"
+    token_budget: int = 2048
+    k_values: list[int] = Field(default_factory=lambda: [5])
+    hit_threshold: float = 0.5
+    bootstrap_samples: int = 1000
+    seed: int = 42
+
+    @model_validator(mode="after")
+    def _validate_params(self) -> Self:
+        if self.token_budget <= 0:
+            raise ValueError("token_budget must be > 0")
+        if not self.k_values or any(k <= 0 for k in self.k_values):
+            raise ValueError("k_values must be non-empty positive integers")
+        if not (0.0 < self.hit_threshold <= 1.0):
+            raise ValueError("hit_threshold must be in (0, 1]")
+        if self.bootstrap_samples < 0:
+            raise ValueError("bootstrap_samples must be >= 0")
+        return self
+
+
+class FakeEvaluatorConfig(BaseModel):
+    type: Literal["fake"] = "fake"
+    evaluator_version: str = "fake-eval:0.1"
+
+
+EvaluatorConfig = Annotated[
+    RetrievalEvaluatorConfig | FakeEvaluatorConfig,
+    Field(discriminator="type"),
+]

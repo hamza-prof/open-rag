@@ -20,6 +20,8 @@ from typing import Any
 from open_rag.config.models import (
     FakeChunkerConfig,
     FakeEmbedderConfig,
+    FakeEvaluatorConfig,
+    FakeGeneratorConfig,
     FakeMetadataConfig,
     FakeParserConfig,
     FakeSourceConfig,
@@ -37,8 +39,19 @@ from open_rag.core import (
     content_hash,
     pos_key,
 )
+from open_rag.eval.types import (
+    CaseScore,
+    EvalCorpus,
+    EvalDataset,
+    EvalMode,
+    EvalRetriever,
+    MetricCI,
+    SetupResult,
+)
 from open_rag.interfaces.chunker import BaseChunker
 from open_rag.interfaces.embedder import Embedder
+from open_rag.interfaces.evaluator import Evaluator
+from open_rag.interfaces.generator import ChatMessage, Generator
 from open_rag.interfaces.metadata import MetadataExtractor
 from open_rag.interfaces.parser import Parser
 from open_rag.interfaces.source import DocumentSource
@@ -52,6 +65,8 @@ __all__ = [
     "FakeChunker",
     "FakeEmbedder",
     "FakeVectorStore",
+    "FakeGenerator",
+    "FakeEvaluator",
     "register_fakes",
     "fake_doc",
 ]
@@ -318,11 +333,125 @@ class FakeVectorStore(VectorStore):
         return results[:top_k]
 
 
+class FakeGenerator(Generator):
+    __config_model__ = FakeGeneratorConfig
+
+    def __init__(self, cfg: FakeGeneratorConfig) -> None:
+        self._cfg = cfg
+
+    @property
+    def model_version(self) -> str:
+        return self._cfg.model_version
+
+    async def generate(
+        self,
+        prompt: str,
+        *,
+        system: str | None = None,
+        temperature: float = 0.0,
+        max_tokens: int | None = None,
+    ) -> str:
+        return self._cfg.response
+
+    async def chat(
+        self,
+        messages: list[ChatMessage],
+        *,
+        temperature: float = 0.0,
+        max_tokens: int | None = None,
+    ) -> str:
+        if not messages:
+            raise ValueError("messages must not be empty")
+        return self._cfg.response
+
+
+class FakeEvaluator(Evaluator):
+    __config_model__ = FakeEvaluatorConfig
+
+    def __init__(self, cfg: FakeEvaluatorConfig) -> None:
+        self._cfg = cfg
+
+    @property
+    def evaluator_name(self) -> str:
+        return "fake"
+
+    @property
+    def evaluator_version(self) -> str:
+        return self._cfg.evaluator_version
+
+    async def evaluate(
+        self,
+        dataset: EvalDataset,
+        retriever: EvalRetriever,
+        *,
+        corpus: EvalCorpus | None = None,
+        setup_id: str = "default",
+        chunker: str = "",
+        chunk_size: int | None = None,
+        overlap: int | None = None,
+        embed_model: str = "",
+        embed_dims: int = 0,
+        mode: EvalMode = "in_memory",
+        num_chunks: int = 0,
+        avg_chunk_tokens: float = 0.0,
+        duration_s: float = 0.0,
+        cache_hits: int = 0,
+        cache_misses: int = 0,
+    ) -> SetupResult:
+        cases: list[CaseScore] = []
+        for c in dataset.cases:
+            hits = await retriever.retrieve(c.query, top_k=5)
+            cases.append(
+                CaseScore(
+                    case_id=c.id,
+                    query_class=c.query_class,
+                    query=c.query,
+                    budget_hit=1.0 if hits else 0.0,
+                    budget_recall=1.0 if hits else 0.0,
+                    budget_precision=1.0 if hits else 0.0,
+                    budget_mrr=1.0 if hits else 0.0,
+                    budget_ndcg=1.0 if hits else 0.0,
+                    budget_token_recall=1.0 if hits else 0.0,
+                    budget_token_precision=1.0 if hits else 0.0,
+                    budget_token_iou=1.0 if hits else 0.0,
+                    k_scores={5: {"hit_rate": 1.0 if hits else 0.0}},
+                    retrieved_sources=[h.source for h in hits],
+                    top_score=hits[0].score if hits else None,
+                )
+            )
+        mean = 1.0 if cases else 0.0
+        metric = MetricCI(mean=mean, ci_low=mean, ci_high=mean)
+        return SetupResult(
+            setup_id=setup_id,
+            chunker=chunker,
+            chunk_size=chunk_size,
+            overlap=overlap,
+            embed_model=embed_model,
+            embed_dims=embed_dims,
+            mode=mode,
+            num_chunks=num_chunks,
+            avg_chunk_tokens=avg_chunk_tokens,
+            token_budget=2048,
+            k_values=[5],
+            budget_metrics={"hit_rate": metric, "mrr": metric},
+            k_metrics={5: {"hit_rate": metric}},
+            chunk_metrics={},
+            evidence_split_rate=None if mode == "live" else 0.0,
+            per_class={},
+            cases=cases,
+            duration_s=duration_s,
+            cache_hits=cache_hits,
+            cache_misses=cache_misses,
+        )
+
+
 def register_fakes(registry: PluginRegistry) -> None:
-    """Register all six ``Fake*`` plugins under the name ``"fake"`` on ``registry``."""
+    """Register all ``Fake*`` plugins under the name ``"fake"`` on ``registry``."""
     registry.register("source", "fake", FakeSource, FakeSourceConfig)
     registry.register("parser", "fake", FakeParser, FakeParserConfig)
     registry.register("metadata", "fake", FakeMetadataExtractor, FakeMetadataConfig)
     registry.register("chunker", "fake", FakeChunker, FakeChunkerConfig)
     registry.register("embedder", "fake", FakeEmbedder, FakeEmbedderConfig)
     registry.register("store", "fake", FakeVectorStore, FakeStoreConfig)
+    registry.register("generator", "fake", FakeGenerator, FakeGeneratorConfig)
+    registry.register("evaluator", "fake", FakeEvaluator, FakeEvaluatorConfig)

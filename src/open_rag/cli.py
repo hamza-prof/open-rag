@@ -38,6 +38,25 @@ from pydantic import ValidationError
 from open_rag.config.settings import Settings, load_settings
 from open_rag.core import Chunk, ParsedDocument
 from open_rag.embedders._errors import EmbeddingDimensionError
+from open_rag.eval import (
+    DatasetError,
+    DatasetValidationError,
+    EvalSweepConfig,
+    compare_reports,
+    draft_dataset,
+    format_compare_terminal,
+    format_markdown_report,
+    format_terminal_report,
+    load_dataset,
+    load_eval_config,
+    load_report_json,
+    parse_eval_model_spec,
+    run_eval,
+    save_dataset,
+    save_report_json,
+    validate_dataset,
+)
+from open_rag.eval.matching import corpus_doc_text
 from open_rag.indexing._errors import CollectionLockedError, LargeDeletionRefusedError
 from open_rag.indexing.events import (
     DocDeleted,
@@ -74,7 +93,16 @@ __all__ = [
     "parse_model_spec",
 ]
 
-_KINDS = ("source", "parser", "metadata", "chunker", "embedder", "store")
+_KINDS = (
+    "source",
+    "parser",
+    "metadata",
+    "chunker",
+    "embedder",
+    "store",
+    "generator",
+    "evaluator",
+)
 
 
 class _UsageError(Exception):
@@ -375,6 +403,16 @@ def _sizes(value: str) -> list[int]:
     return sizes
 
 
+def _overlaps(value: str) -> list[int | None]:
+    try:
+        ovs: list[int | None] = [int(v) for v in _csv(value)]
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"overlaps must be whole numbers: {value!r}") from exc
+    if any(o is not None and o < 0 for o in ovs):
+        raise argparse.ArgumentTypeError(f"overlaps must be >= 0: {value!r}")
+    return ovs
+
+
 def _preview(text: str, n: int = 100) -> str:
     flat = " ".join(text.split())
     return flat if len(flat) <= n else flat[: n - 1] + "…"
@@ -487,6 +525,152 @@ async def _rank(
 
 
 # ---------------------------------------------------------------------------
+# eval
+# ---------------------------------------------------------------------------
+
+
+async def _eval_validate(
+    args: argparse.Namespace, settings: Settings, registry: PluginRegistry
+) -> int:
+    try:
+        dataset = load_dataset(args.dataset)
+    except DatasetError as exc:
+        raise _UsageError(str(exc)) from exc
+    parsed, parse_errors = await parse_all(settings, registry, args.path)
+    for line in parse_errors:
+        _err(f"could not parse {line}")
+    doc_texts = {doc.source: corpus_doc_text(doc) for doc in parsed}
+    report = validate_dataset(dataset, doc_texts)
+    if report.ok:
+        print(f"valid: {report.valid_cases}/{report.checked_cases} cases verified")
+        return 0
+    _err(
+        f"invalid dataset: {len(report.issues)} issue(s) across "
+        f"{report.checked_cases - report.valid_cases}/{report.checked_cases} case(s)"
+    )
+    for iss in report.issues:
+        _err(f"  - [{iss.case_id}] {iss.source}: {iss.reason}")
+    return 1
+
+
+async def _eval_draft(
+    args: argparse.Namespace, settings: Settings, registry: PluginRegistry
+) -> int:
+    import os
+
+    provider = args.provider or ("openrouter" if os.environ.get("OPENROUTER_API_KEY") else "ollama")
+    cfg: dict[str, Any] = {"type": provider}
+    if args.model:
+        cfg["model"] = args.model
+    generator = _build(registry, "generator", cfg)
+
+    parsed, parse_errors = await parse_all(settings, registry, args.path)
+    for line in parse_errors:
+        _err(f"could not parse {line}")
+    if not parsed:
+        _err("no documents could be parsed — nothing to draft")
+        return 1
+
+    dataset = await draft_dataset(
+        parsed,
+        generator,
+        num_questions_per_doc=args.num_questions,
+        max_docs=args.max_docs,
+    )
+    save_dataset(dataset, args.out)
+    print(f"drafted {len(dataset.cases)} question(s) -> {args.out}")
+    return 0
+
+
+async def _eval_run(args: argparse.Namespace, settings: Settings, registry: PluginRegistry) -> int:
+    if args.eval_config:
+        try:
+            sweep = load_eval_config(args.eval_config)
+        except (FileNotFoundError, ValueError, ValidationError) as exc:
+            raise _UsageError(str(exc)) from exc
+    else:
+        sweep = EvalSweepConfig()
+
+    updates: dict[str, Any] = {}
+    if args.dataset is not None:
+        updates["dataset"] = args.dataset
+    if args.path is not None:
+        updates["path"] = args.path
+    if args.chunker is not None:
+        for name in args.chunker:
+            if name not in registry.names("chunker"):
+                raise _UsageError(
+                    f"unknown chunker {name!r}; available: {sorted(registry.names('chunker'))}"
+                )
+        updates["chunkers"] = args.chunker
+    if args.chunk_size is not None:
+        updates["chunk_sizes"] = args.chunk_size
+    if args.overlap is not None:
+        updates["overlaps"] = args.overlap
+    if args.model is not None:
+        for m in args.model:
+            try:
+                parse_eval_model_spec(m)
+            except ValueError as exc:
+                raise _UsageError(str(exc)) from exc
+        updates["models"] = args.model
+    if args.token_budget is not None:
+        updates["token_budget"] = args.token_budget
+    if args.k is not None:
+        updates["k_values"] = args.k
+    if args.hit_threshold is not None:
+        updates["hit_threshold"] = args.hit_threshold
+    if args.bootstrap is not None:
+        updates["bootstrap_samples"] = args.bootstrap
+    if args.no_cache:
+        updates["cache_path"] = None
+    elif args.cache is not None:
+        updates["cache_path"] = args.cache
+    if args.include_drafts:
+        updates["include_drafts"] = True
+    if args.skip_invalid:
+        updates["skip_invalid"] = True
+    if args.live:
+        updates["live"] = True
+
+    try:
+        sweep = EvalSweepConfig.model_validate({**sweep.model_dump(), **updates})
+    except ValidationError as exc:
+        raise _UsageError(f"invalid eval config: {exc}") from exc
+
+    try:
+        report = await run_eval(settings, registry, sweep=sweep)
+    except DatasetError as exc:
+        raise _UsageError(str(exc)) from exc
+    except DatasetValidationError as exc:
+        _err(str(exc))
+        return 1
+
+    print(format_terminal_report(report))
+    if args.out:
+        save_report_json(report, args.out)
+    if args.markdown:
+        md_path = Path(args.markdown)
+        md_path.parent.mkdir(parents=True, exist_ok=True)
+        md_path.write_text(format_markdown_report(report), encoding="utf-8")
+
+    if not report.setups:
+        return 1
+    return 0
+
+
+def _eval_compare(args: argparse.Namespace) -> int:
+    try:
+        rep_a = load_report_json(args.report_a)
+        rep_b = load_report_json(args.report_b)
+        cmp = compare_reports(rep_a, rep_b, setup_a=args.setup_a, setup_b=args.setup_b)
+    except (FileNotFoundError, OSError, ValueError) as exc:
+        raise _UsageError(str(exc)) from exc
+    print(format_compare_terminal(cmp))
+    return 0
+
+
+# ---------------------------------------------------------------------------
 # entry
 # ---------------------------------------------------------------------------
 
@@ -519,6 +703,47 @@ def _parser() -> argparse.ArgumentParser:
     )
     dry.add_argument("--top-k", type=int, default=3, help="passages to show per setup (default 3)")
     dry.add_argument("--show", type=int, default=0, help="print the first N chunks of each setup")
+
+    ev = sub.add_parser("eval", help="evaluate retrieval & chunking quality (Phase 2A)")
+    ev_sub = ev.add_subparsers(dest="eval_command")
+
+    ev_val = ev_sub.add_parser("validate", help="check golden dataset against source documents")
+    ev_val.add_argument("--dataset", required=True, help="path to golden.jsonl")
+    ev_val.add_argument("--path", help="source folder override")
+
+    ev_draft = ev_sub.add_parser("draft", help="draft starter questions using an LLM generator")
+    ev_draft.add_argument("--out", required=True, help="output JSONL path")
+    ev_draft.add_argument("--path", help="source folder override")
+    ev_draft.add_argument("--provider", help="generator plugin (ollama, openai, openrouter, fake)")
+    ev_draft.add_argument("--model", help="generator model name")
+    ev_draft.add_argument("--num-questions", type=int, default=2, help="questions per doc")
+    ev_draft.add_argument("--max-docs", type=int, help="limit number of documents to draft from")
+
+    ev_run = ev_sub.add_parser("run", help="run retrieval evaluation sweep or --live score")
+    ev_run.add_argument("--dataset", help="path to golden.jsonl")
+    ev_run.add_argument("--eval-config", help="path to eval.yaml")
+    ev_run.add_argument("--path", help="source folder override")
+    ev_run.add_argument("--chunker", type=_csv, help="comma list of chunker types")
+    ev_run.add_argument("--chunk-size", type=_sizes, help="comma list of chunk sizes")
+    ev_run.add_argument("--overlap", type=_overlaps, help="comma list of overlap tokens")
+    ev_run.add_argument("--model", type=_csv, help="comma list of [PROVIDER::]NAME[@DIM]")
+    ev_run.add_argument("--token-budget", type=int, help="equal token budget (default 2048)")
+    ev_run.add_argument("--k", type=_sizes, help="comma list of fixed top-k cutoffs")
+    ev_run.add_argument("--hit-threshold", type=float, help="span overlap hit threshold in (0,1]")
+    ev_run.add_argument("--bootstrap", type=int, help="bootstrap samples (default 1000)")
+    ev_run.add_argument("--cache", help="SQLite eval cache path (default .openrag/eval_cache.db)")
+    ev_run.add_argument("--no-cache", action="store_true", help="disable eval embedding cache")
+    ev_run.add_argument("--include-drafts", action="store_true", help="score draft rows too")
+    ev_run.add_argument("--skip-invalid", action="store_true", help="warn and skip broken quotes")
+    ev_run.add_argument("--live", action="store_true", help="evaluate the live VectorStore")
+    ev_run.add_argument("--out", help="write JSON report to PATH")
+    ev_run.add_argument("--markdown", help="write Markdown report to PATH")
+
+    ev_cmp = ev_sub.add_parser("compare", help="paired A/B comparison between two JSON reports")
+    ev_cmp.add_argument("report_a", help="baseline JSON report")
+    ev_cmp.add_argument("report_b", help="candidate JSON report")
+    ev_cmp.add_argument("--setup-a", help="setup_id in report_a (default: top setup)")
+    ev_cmp.add_argument("--setup-b", help="setup_id in report_b (default: top setup)")
     return ap
 
 
@@ -528,9 +753,23 @@ def main(argv: Sequence[str] | None = None, *, registry: PluginRegistry | None =
     if args.command is None:
         ap.print_help()
         return 2
+    if args.command == "eval" and getattr(args, "eval_command", None) is None:
+        ap.print_help()
+        return 2
+
     reg = registry if registry is not None else default_registry
     for kind in _KINDS:
         reg.load_plugins(kind)
+
+    if args.command == "eval" and args.eval_command == "compare":
+        try:
+            return _eval_compare(args)
+        except _UsageError as exc:
+            _err(str(exc))
+            return 2
+        except Exception as exc:
+            _err(f"error: {type(exc).__name__}: {exc}")
+            return 1
 
     config = Path(args.config)
     if not config.is_file():
@@ -549,6 +788,12 @@ def main(argv: Sequence[str] | None = None, *, registry: PluginRegistry | None =
             return _status(settings)
         if args.command == "clean":
             return asyncio.run(_clean(settings, reg))
+        if args.command == "eval":
+            if args.eval_command == "validate":
+                return asyncio.run(_eval_validate(args, settings, reg))
+            if args.eval_command == "draft":
+                return asyncio.run(_eval_draft(args, settings, reg))
+            return asyncio.run(_eval_run(args, settings, reg))
         return asyncio.run(_dry_run(args, settings, reg))
     except KeyboardInterrupt:
         _err("interrupted — safe to re-run; the next ingest finishes what was started")

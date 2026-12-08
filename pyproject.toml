@@ -107,6 +107,14 @@ milvus = "open_rag.stores.milvus:MilvusVectorStore"
 lancedb = "open_rag.stores.lancedb:LanceDBVectorStore"
 pinecone = "open_rag.stores.pinecone:PineconeVectorStore"
 
+[project.entry-points."openrag.generators"]
+ollama = "open_rag.generators.ollama:OllamaGenerator"
+openai = "open_rag.generators.openai:OpenAIGenerator"
+openrouter = "open_rag.generators.openai:OpenRouterGenerator"
+
+[project.entry-points."openrag.evaluators"]
+retrieval = "open_rag.eval.evaluator:RetrievalEvaluator"
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/open_rag"]
 

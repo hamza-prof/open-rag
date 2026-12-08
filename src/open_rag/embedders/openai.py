@@ -15,6 +15,7 @@ Self-registers as ``embedder: openai``; entry point ``openrag.embedders.openai``
 
 from __future__ import annotations
 
+import os
 from typing import TYPE_CHECKING
 
 from pydantic import BaseModel
@@ -109,7 +110,17 @@ class OpenAIEmbedder:
             api_key = (
                 self._cfg.api_key.get_secret_value() if self._cfg.api_key is not None else None
             )
-            self._client = openai.AsyncOpenAI(api_key=api_key, max_retries=0)
+            if (
+                api_key is None
+                and self._cfg.base_url
+                and "openrouter.ai" in self._cfg.base_url.lower()
+            ):
+                api_key = os.environ.get("OPENROUTER_API_KEY")
+            self._client = openai.AsyncOpenAI(
+                api_key=api_key,
+                base_url=self._cfg.base_url,
+                max_retries=0,
+            )
         return self._client
 
     async def _send_batch(self, batch: list[str]) -> list[list[float]]:
