@@ -277,3 +277,80 @@ def make_collection_lock(collection: str, owner: str, expires_at: float):
     from open_rag.interfaces.state import CollectionLock
 
     return CollectionLock(collection=collection, owner=owner, expires_at=expires_at)
+
+
+def test_chunk_index_persists_text_and_section(tmp_path) -> None:
+    store = make_store(tmp_path / "state.db")
+    try:
+        store.upsert_doc(make_record("d1", "/a.md"))
+        ref = ChunkRef(
+            pos_key="d1::Intro::0",
+            chunk_id="c1",
+            content_hash="ch1",
+            text="Hello world chunk",
+            section="Intro",
+        )
+        store.replace_chunks("d1", [ref])
+        loaded = store.chunk_index("d1")
+        assert loaded["d1::Intro::0"].chunk_id == "c1"
+        assert loaded["d1::Intro::0"].content_hash == "ch1"
+        assert loaded["d1::Intro::0"].text == "Hello world chunk"
+        assert loaded["d1::Intro::0"].section == "Intro"
+    finally:
+        store.close()
+
+
+def test_legacy_chunks_table_auto_migrates_text_and_section(tmp_path) -> None:
+    import sqlite3
+
+    db_path = tmp_path / "legacy.db"
+    conn = sqlite3.connect(db_path)
+    conn.executescript(
+        """
+        CREATE TABLE documents (
+            doc_id TEXT PRIMARY KEY,
+            path TEXT NOT NULL,
+            content_hash TEXT NOT NULL,
+            metadata_hash TEXT NOT NULL,
+            mtime REAL NOT NULL DEFAULT 0,
+            size INTEGER NOT NULL DEFAULT 0,
+            parser_version TEXT NOT NULL DEFAULT '',
+            chunker_version TEXT NOT NULL DEFAULT '',
+            embed_model TEXT NOT NULL DEFAULT '',
+            embed_dims INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            ingest_generation INTEGER NOT NULL DEFAULT 0,
+            chunk_ids_json TEXT NOT NULL DEFAULT '[]'
+        );
+        CREATE TABLE chunks (
+            pos_key TEXT PRIMARY KEY,
+            doc_id TEXT NOT NULL REFERENCES documents(doc_id) ON DELETE CASCADE,
+            chunk_id TEXT NOT NULL,
+            content_hash TEXT NOT NULL,
+            updated_at TEXT NOT NULL DEFAULT ''
+        );
+        INSERT INTO documents (doc_id, path, content_hash, metadata_hash, status, updated_at)
+        VALUES ('d1', '/a.md', 'h1', 'm1', 'committed', '2026-01-01T00:00:00Z');
+        INSERT INTO chunks (pos_key, doc_id, chunk_id, content_hash)
+        VALUES ('d1::::0', 'd1', 'c0', 'ch0');
+        """
+    )
+    conn.close()
+
+    store = make_store(db_path)
+    try:
+        legacy = store.chunk_index("d1")
+        assert legacy["d1::::0"].chunk_id == "c0"
+        assert legacy["d1::::0"].text == ""
+        assert legacy["d1::::0"].section == ""
+        # Writing new chunks with text/section now works on the migrated DB.
+        store.replace_chunks(
+            "d1",
+            [ChunkRef("d1::S1::0", "c1", "ch1", text="migrated body", section="S1")],
+        )
+        updated = store.chunk_index("d1")
+        assert updated["d1::S1::0"].text == "migrated body"
+        assert updated["d1::S1::0"].section == "S1"
+    finally:
+        store.close()

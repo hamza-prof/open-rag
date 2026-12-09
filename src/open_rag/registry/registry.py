@@ -122,11 +122,17 @@ class PluginRegistry:
         """Registered names for ``kind`` (unsorted order is registration order)."""
         return [n for (k, n) in self._specs if k == kind]
 
-    def build(self, kind: str, name: str, raw_cfg: dict[str, Any]) -> Any:  # noqa: ANN401
+    def build(
+        self,
+        kind: str,
+        name: str,
+        raw_cfg: dict[str, Any],
+        **extra_kwargs: Any,  # noqa: ANN401
+    ) -> Any:  # noqa: ANN401
         """Validate ``raw_cfg`` against the spec's config model and instantiate the plugin."""
         spec = self.get(kind, name)
         cfg = spec.config_model.model_validate(raw_cfg)
-        return spec.cls(cfg)
+        return spec.cls(cfg, **extra_kwargs)
 
     def validate_pipeline(self, settings: Settings) -> None:
         """Fail-fast at startup: build every stage from ``settings``. Raises ``KeyError`` (via

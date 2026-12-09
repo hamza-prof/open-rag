@@ -230,3 +230,105 @@ async def test_run_with_raising_subscriber_still_reports(state) -> None:
 
     r = await _pipeline(state, [_spec("a", "/d/a.md")]).run(on_event=bad)
     assert r.ok and r.added == 1
+
+
+async def test_pipeline_from_settings_wires_embedding_cache_when_supported(
+    tmp_path: Path, state
+) -> None:
+    from open_rag.embedders.base import EmbeddingCache
+
+    captured: list[EmbeddingCache | None] = []
+
+    class _CacheAwareEmbedder(_CountingEmbedder):
+        __config_model__ = FakeEmbedderConfig
+
+        def __init__(self, cfg: FakeEmbedderConfig, *, cache: EmbeddingCache | None = None) -> None:
+            super().__init__(cfg)
+            captured.append(cache)
+
+    reg = _fake_registry()
+    reg.register("embedder", "fake", _CacheAwareEmbedder, FakeEmbedderConfig)
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(
+        """
+pipeline:
+  source:   {type: fake, docs: []}
+  parser:   {type: fake}
+  metadata: {type: fake}
+  chunker:  {type: fake}
+  embedder: {type: fake, dim: 4}
+  store:    {type: fake}
+""",
+        encoding="utf-8",
+    )
+    Pipeline.from_settings(load_settings(cfg), reg, state)
+    assert len(captured) == 1 and captured[0] is not None
+
+
+async def test_pipeline_build_runs_off_event_loop_thread(state) -> None:
+    import asyncio
+    import threading
+    import time
+
+    from open_rag.core import DocumentRef, Element, ElementMetadata, ParsedDocument
+
+    parse_threads: list[int] = []
+    main_thread = threading.get_ident()
+
+    class _SlowBlockingParser(_ParaParser):
+        def parse(self, ref: DocumentRef, raw: bytes) -> ParsedDocument:
+            parse_threads.append(threading.get_ident())
+            time.sleep(0.08)
+            return ParsedDocument(
+                doc_id=ref.doc_id,
+                source=ref.path,
+                parser_version="slow:0.1",
+                content_hash=ref.content_hash,
+                elements=[
+                    Element(
+                        element_id="e1",
+                        kind="text",
+                        text=raw.decode("utf-8"),
+                        metadata=ElementMetadata(source=ref.path, section="Intro"),
+                    )
+                ],
+                is_complete=True,
+            )
+
+    p = Pipeline(
+        state=state,
+        source=FakeSource(FakeSourceConfig(docs=[_spec("hello world", "/d/slow.md")])),
+        parser=_SlowBlockingParser(),
+        chunker=FakeChunker(FakeChunkerConfig()),
+        extractor=FakeMetadataExtractor(FakeMetadataConfig()),
+        embedder=_CountingEmbedder(FakeEmbedderConfig(dim=2)),
+        store=_CountingStore(FakeStoreConfig()),
+        collection="test",
+    )
+
+    ticks = 0
+    done = asyncio.Event()
+
+    async def ticker() -> None:
+        nonlocal ticks
+        while not done.is_set():
+            ticks += 1
+            await asyncio.sleep(0.01)
+
+    async def run_job() -> RunReport:
+        try:
+            return await p.run()
+        finally:
+            done.set()
+
+    _, report = await asyncio.gather(ticker(), run_job())
+    assert report.added == 1 and report.ok
+    assert parse_threads and parse_threads[0] != main_thread
+    assert ticks >= 3
+    rec = state.get_by_path("/d/slow.md")
+    assert rec is not None
+    chunks = state.chunk_index(rec.doc_id)
+    assert len(chunks) == 1
+    only = next(iter(chunks.values()))
+    assert only.text == "hello world"
+    assert only.section == "Intro"

@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import math
+import os
 import sys
 import time
 from collections.abc import Iterator, Sequence
@@ -670,6 +671,28 @@ def _eval_compare(args: argparse.Namespace) -> int:
     return 0
 
 
+def _serve(
+    args: argparse.Namespace,
+    settings: Settings,
+    registry: PluginRegistry,
+    config_path: Path,
+) -> int:
+    if not (1 <= args.port <= 65535):
+        raise _UsageError(f"invalid port {args.port}; expected 1..65535")
+    import uvicorn
+
+    if args.reload:
+        os.environ["OPENRAG_CONFIG_PATH"] = str(config_path)
+        uvicorn.run("open_rag.api.main:app", host=args.host, port=args.port, reload=True)
+        return 0
+
+    from open_rag.api import create_app
+
+    api_app = create_app(settings=settings, registry=registry)
+    uvicorn.run(api_app, host=args.host, port=args.port)
+    return 0
+
+
 # ---------------------------------------------------------------------------
 # entry
 # ---------------------------------------------------------------------------
@@ -685,6 +708,10 @@ def _parser() -> argparse.ArgumentParser:
     ing.add_argument("--quiet", action="store_true", help="no live progress, just the summary")
     sub.add_parser("status", help="show what is indexed")
     sub.add_parser("clean", help="repair the index: orphans, missing vectors, crashed runs")
+    srv = sub.add_parser("serve", help="start the OpenRAG FastAPI HTTP server")
+    srv.add_argument("--host", default="127.0.0.1", help="bind host (default: 127.0.0.1)")
+    srv.add_argument("--port", type=int, default=8000, help="bind port (default: 8000)")
+    srv.add_argument("--reload", action="store_true", help="auto-reload on code changes")
 
     dry = sub.add_parser(
         "dry-run", help="compare chunking setups / embedding models; writes nothing"
@@ -788,6 +815,8 @@ def main(argv: Sequence[str] | None = None, *, registry: PluginRegistry | None =
             return _status(settings)
         if args.command == "clean":
             return asyncio.run(_clean(settings, reg))
+        if args.command == "serve":
+            return _serve(args, settings, reg, config)
         if args.command == "eval":
             if args.eval_command == "validate":
                 return asyncio.run(_eval_validate(args, settings, reg))

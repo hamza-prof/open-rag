@@ -152,3 +152,82 @@ async def test_failing_subscriber_warned_once(state, capfire) -> None:  # noqa: 
         if "progress subscriber failed" in s["attributes"].get("logfire.msg", "")
     ]
     assert len(warns) == 1
+
+
+async def test_list_jobs_and_has_active_jobs(state) -> None:
+    gate = _GateEmbedder(FakeEmbedderConfig(dim=2))
+    runner = AsyncioJobRunner()
+    assert runner.list_jobs() == []
+    assert not runner.has_active_jobs()
+
+    j1 = runner.submit(_pipeline(state, [_spec("a", "/d/a.md")], embedder=gate))
+    await asyncio.wait_for(gate.entered.wait(), 5)
+    assert runner.has_active_jobs()
+
+    gate.release.set()
+    await runner.wait(j1.id)
+    assert not runner.has_active_jobs()
+
+    j2 = runner.submit(_pipeline(state, [_spec("b", "/d/b.md")]))
+    await runner.wait(j2.id)
+    listed = runner.list_jobs()
+    assert [j.id for j in listed] == [j2.id, j1.id]
+
+
+async def test_subscribe_job_events_and_done_callbacks(state) -> None:
+    store = _CountingStore(FakeStoreConfig())
+    gate = _GateEmbedder(FakeEmbedderConfig(dim=2))
+    runner = AsyncioJobRunner()
+    tagged: list[tuple[str, Event]] = []
+    done_states: list[tuple[str, str]] = []
+
+    runner.subscribe_job_events(lambda jid, ev: tagged.append((jid, ev)))
+    runner.subscribe_done(lambda j: done_states.append((j.id, j.state)))
+    runner.subscribe_done(lambda _j: (_ for _ in ()).throw(RuntimeError("done cb boom")))
+
+    j_ok = await runner.wait(
+        runner.submit(_pipeline(state, [_spec("a", "/d/a.md")], store=store)).id
+    )
+    j_fail = await runner.wait(runner.submit(_pipeline(state, [], store=store)).id)
+    j_cancel = runner.submit(
+        _pipeline(state, [_spec("a", "/d/a.md"), _spec("b", "/d/b.md")], store=store, embedder=gate)
+    )
+    await asyncio.wait_for(gate.entered.wait(), 5)
+    runner.cancel(j_cancel.id)
+    await runner.wait(j_cancel.id)
+
+    assert done_states == [
+        (j_ok.id, "succeeded"),
+        (j_fail.id, "failed"),
+        (j_cancel.id, "cancelled"),
+    ]
+    assert any(jid == j_ok.id and isinstance(ev, RunStarted) for jid, ev in tagged)
+    assert any(jid == j_ok.id and isinstance(ev, RunFinished) for jid, ev in tagged)
+
+
+async def test_cancel_unknown_raises_and_done_is_noop(state) -> None:
+    runner = AsyncioJobRunner()
+    with pytest.raises(KeyError):
+        runner.cancel("missing-job")
+
+    job = await runner.wait(runner.submit(_pipeline(state, [_spec("a", "/d/a.md")])).id)
+    runner.cancel(job.id)  # already succeeded -> safe no-op
+    assert job.state == "succeeded"
+
+
+async def test_shutdown_cancels_active_jobs_and_releases_locks(state) -> None:
+    store = _CountingStore(FakeStoreConfig())
+    gate = _GateEmbedder(FakeEmbedderConfig(dim=2))
+    runner = AsyncioJobRunner()
+    job = runner.submit(_pipeline(state, [_spec("a", "/d/a.md")], store=store, embedder=gate))
+    await asyncio.wait_for(gate.entered.wait(), 5)
+
+    await runner.shutdown()
+    assert job.state == "cancelled"
+    assert not runner.has_active_jobs()
+
+    # Collection & doc locks were released cleanly
+    next_job = await runner.wait(
+        runner.submit(_pipeline(state, [_spec("a", "/d/a.md")], store=store)).id
+    )
+    assert next_job.state == "succeeded"

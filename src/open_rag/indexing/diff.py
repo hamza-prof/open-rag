@@ -32,6 +32,8 @@ class ChunkRef:
     pos_key: str
     chunk_id: str
     content_hash: str
+    text: str = field(default="", compare=False)
+    section: str = field(default="", compare=False)
 
 
 @dataclass(frozen=True, slots=True)

@@ -110,6 +110,8 @@ CREATE TABLE IF NOT EXISTS chunks (
     doc_id       TEXT NOT NULL REFERENCES documents(doc_id) ON DELETE CASCADE,
     chunk_id     TEXT NOT NULL,
     content_hash TEXT NOT NULL,
+    text         TEXT NOT NULL DEFAULT '',
+    section      TEXT NOT NULL DEFAULT '',
     updated_at   TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS chunks_doc ON chunks(doc_id);
@@ -125,7 +127,16 @@ class SQLiteStateStore(StateStore):
         self._conn.execute("PRAGMA synchronous=NORMAL")
         self._conn.execute("PRAGMA foreign_keys=ON")
         self._conn.executescript(_SCHEMA)
+        self._migrate_chunks_table()
         self._depth = 0  # >0 while a transaction() block is open (re-entrancy guard)
+
+    def _migrate_chunks_table(self) -> None:
+        """Add ``text`` and ``section`` columns to pre-M12 ``chunks`` tables if absent."""
+        cols = {row[1] for row in self._conn.execute("PRAGMA table_info(chunks)").fetchall()}
+        if "text" not in cols:
+            self._conn.execute("ALTER TABLE chunks ADD COLUMN text TEXT NOT NULL DEFAULT ''")
+        if "section" not in cols:
+            self._conn.execute("ALTER TABLE chunks ADD COLUMN section TEXT NOT NULL DEFAULT ''")
 
     def close(self) -> None:
         self._conn.close()
@@ -232,8 +243,12 @@ class SQLiteStateStore(StateStore):
         with self.transaction():
             self._conn.execute("DELETE FROM chunks WHERE doc_id=?", (doc_id,))
             self._conn.executemany(
-                "INSERT INTO chunks (pos_key, doc_id, chunk_id, content_hash) VALUES (?,?,?,?)",
-                [(r.pos_key, doc_id, r.chunk_id, r.content_hash) for r in chunks],
+                "INSERT INTO chunks (pos_key, doc_id, chunk_id, content_hash, text, section)"
+                " VALUES (?,?,?,?,?,?)",
+                [
+                    (r.pos_key, doc_id, r.chunk_id, r.content_hash, r.text, r.section)
+                    for r in chunks
+                ],
             )
             self._conn.execute(
                 "UPDATE documents SET chunk_ids_json=? WHERE doc_id=?",
@@ -242,10 +257,18 @@ class SQLiteStateStore(StateStore):
 
     def chunk_index(self, doc_id: str) -> dict[str, ChunkRef]:
         rows = self._conn.execute(
-            "SELECT pos_key, chunk_id, content_hash FROM chunks WHERE doc_id=?", (doc_id,)
+            "SELECT pos_key, chunk_id, content_hash, text, section FROM chunks WHERE doc_id=?",
+            (doc_id,),
         )
         return {
-            row[0]: ChunkRef(pos_key=row[0], chunk_id=row[1], content_hash=row[2]) for row in rows
+            row[0]: ChunkRef(
+                pos_key=row[0],
+                chunk_id=row[1],
+                content_hash=row[2],
+                text=row[3],
+                section=row[4],
+            )
+            for row in rows
         }
 
     # -- locks (edge 7.8; 7.14 collection lock is Task 5) ----------------------

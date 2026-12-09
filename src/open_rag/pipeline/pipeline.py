@@ -8,6 +8,7 @@ config, a ``run_id``, the collection gate (``ensure_collection``), a Logfire spa
 
 from __future__ import annotations
 
+import inspect
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -77,8 +78,30 @@ class RunReport:
         )
 
 
-def _build(registry: PluginRegistry, kind: str, cfg: dict[str, Any]) -> Any:  # noqa: ANN401
-    return registry.build(kind, cfg["type"], cfg)
+def _build(
+    registry: PluginRegistry,
+    kind: str,
+    cfg: dict[str, Any],
+    **extra_kwargs: Any,  # noqa: ANN401
+) -> Any:  # noqa: ANN401
+    return registry.build(kind, cfg["type"], cfg, **extra_kwargs)
+
+
+def _embedder_kwargs(
+    registry: PluginRegistry, embedder_type: str, state: StateStore
+) -> dict[str, Any]:
+    """Wire ``state.embedding_cache()`` into embedders that accept ``cache=`` (FLOW G4)."""
+    cache_fn = getattr(state, "embedding_cache", None)
+    if cache_fn is None:
+        return {}
+    spec = registry.get("embedder", embedder_type)
+    try:
+        params = inspect.signature(spec.cls).parameters
+    except (TypeError, ValueError):
+        return {}
+    if "cache" in params:
+        return {"cache": cache_fn()}
+    return {}
 
 
 def build_source_and_parser(
@@ -135,13 +158,14 @@ class Pipeline:
         ``ValidationError`` for a bad plugin config)."""
         p = settings.pipeline
         source, parser = build_source_and_parser(settings, registry)
+        emb_kwargs = _embedder_kwargs(registry, p.embedder.type, state)
         return cls(
             state=state,
             source=source,
             parser=parser,
             chunker=_build(registry, "chunker", p.chunker.model_dump()),
             extractor=_build(registry, "metadata", p.metadata.model_dump()),
-            embedder=_build(registry, "embedder", p.embedder.model_dump()),
+            embedder=_build(registry, "embedder", p.embedder.model_dump(), **emb_kwargs),
             store=_build(registry, "store", p.store.model_dump()),
             collection=collection_name(settings),
         )

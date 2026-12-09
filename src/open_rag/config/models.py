@@ -76,6 +76,8 @@ __all__ = [
     "EvaluatorConfig",
     # state
     "StateConfig",
+    # api
+    "ApiConfig",
     # top-level
     "PipelineConfig",
 ]
@@ -442,6 +444,14 @@ class StateConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")  # a typo'd key must not silently move the db
 
     path: str = ".openrag/state.db"
+
+
+class ApiConfig(BaseModel):
+    """HTTP API limits and settings (M12)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    max_upload_bytes: int = Field(default=100 * 1024 * 1024, gt=0)
 
 
 # ---------------------------------------------------------------------------

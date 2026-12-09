@@ -12,6 +12,7 @@ license = { file = "LICENSE" }
 authors = [{ name = "OpenRAG" }]
 dependencies = [
   "fastapi",
+  "python-multipart",
   "uvicorn[standard]",
   "pydantic>=2.5",
   "pydantic-settings>=2.5",

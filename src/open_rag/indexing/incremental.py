@@ -21,6 +21,7 @@ path. Classification keys on path, then content hash:
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import time
@@ -392,7 +393,7 @@ class IncrementalIndexer:
             content_hash=record.content_hash,
         )
         try:
-            chunks, meta = self._build(ref, record.doc_id)
+            chunks, meta = await self._build_async(ref, record.doc_id)
             if not chunks:
                 report.errors.append(f"{ref.path}: backfill produced no chunks")
                 return
@@ -410,7 +411,17 @@ class IncrementalIndexer:
             # Manifest becomes what the rebuild actually produced (versions included).
             with self._state.transaction():
                 self._state.replace_chunks(
-                    record.doc_id, [ChunkRef(c.pos_key, c.chunk_id, c.content_hash) for c in chunks]
+                    record.doc_id,
+                    [
+                        ChunkRef(
+                            c.pos_key,
+                            c.chunk_id,
+                            c.content_hash,
+                            text=c.text,
+                            section=c.section or "",
+                        )
+                        for c in chunks
+                    ],
                 )
                 self._state.upsert_doc(
                     replace(
@@ -499,7 +510,7 @@ class IncrementalIndexer:
     ) -> None:
         ref = action.ref
         assert ref is not None
-        chunks, meta = self._build(ref, doc_id, emit=True)
+        chunks, meta = await self._build_async(ref, doc_id, emit=True)
         self._stage = "commit"
         # Manifest-first saga (§10.4): in_progress before a single vector is touched.
         self._state.upsert_doc(
@@ -514,7 +525,16 @@ class IncrementalIndexer:
             )
         )
         old_index = self._state.chunk_index(doc_id)
-        new_index = {c.pos_key: ChunkRef(c.pos_key, c.chunk_id, c.content_hash) for c in chunks}
+        new_index = {
+            c.pos_key: ChunkRef(
+                c.pos_key,
+                c.chunk_id,
+                c.content_hash,
+                text=c.text,
+                section=c.section or "",
+            )
+            for c in chunks
+        }
         d = diff_chunk_sets(old_index, new_index)
         # What must be deleted: every OLD chunk whose identity survives nowhere in the new set.
         # (``diff.removed``/``diff.changed`` alone miss a chunk displaced by a mover — a moved
@@ -617,25 +637,48 @@ class IncrementalIndexer:
 
     # -- build + record helpers -----------------------------------------------
 
+    def _parse_step(self, ref: DocumentRef, doc_id: str) -> Any:  # noqa: ANN401
+        raw = self._source.read(ref)
+        parsed = self._parser.parse(ref, raw)
+        # Chunk identity is doc-namespaced: chunk under the document's STABLE doc_id.
+        if parsed.doc_id != doc_id:
+            parsed = replace(parsed, doc_id=doc_id)
+        return parsed
+
     def _build(
         self, ref: DocumentRef, doc_id: str, *, emit: bool = False
     ) -> tuple[list[Chunk], dict[str, Any]]:
         """read → parse → chunk → metadata. ``emit`` reports each stage (sync path only; the
         janitor's backfill rebuilds silently and reports through ``JanitorFinished``)."""
         self._stage, t0 = "parse", time.perf_counter()
-        raw = self._source.read(ref)
-        parsed = self._parser.parse(ref, raw)
+        parsed = self._parse_step(ref, doc_id)
         if emit:
             self._stage_done(ref.path, "parse", t0, len(parsed.elements))
-        # Chunk identity is doc-namespaced: chunk under the document's STABLE doc_id.
-        if parsed.doc_id != doc_id:
-            parsed = replace(parsed, doc_id=doc_id)
         self._stage, t0 = "chunk", time.perf_counter()
         chunks = self._chunker.chunk(parsed)
         if emit:
             self._stage_done(ref.path, "chunk", t0, len(chunks))
         self._stage, t0 = "metadata", time.perf_counter()
         meta = self._extractor.extract(parsed)
+        if emit:
+            self._stage_done(ref.path, "metadata", t0, len(meta))
+        return chunks, meta
+
+    async def _build_async(
+        self, ref: DocumentRef, doc_id: str, *, emit: bool = False
+    ) -> tuple[list[Chunk], dict[str, Any]]:
+        """Offload CPU-bound read/parse/chunk/metadata to worker threads (FLOW G12) while
+        keeping event emissions on the event loop thread."""
+        self._stage, t0 = "parse", time.perf_counter()
+        parsed = await asyncio.to_thread(self._parse_step, ref, doc_id)
+        if emit:
+            self._stage_done(ref.path, "parse", t0, len(parsed.elements))
+        self._stage, t0 = "chunk", time.perf_counter()
+        chunks = await asyncio.to_thread(self._chunker.chunk, parsed)
+        if emit:
+            self._stage_done(ref.path, "chunk", t0, len(chunks))
+        self._stage, t0 = "metadata", time.perf_counter()
+        meta = await asyncio.to_thread(self._extractor.extract, parsed)
         if emit:
             self._stage_done(ref.path, "metadata", t0, len(meta))
         return chunks, meta

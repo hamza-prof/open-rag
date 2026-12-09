@@ -27,7 +27,7 @@ from pydantic_settings import (
     YamlConfigSettingsSource,
 )
 
-from open_rag.config.models import PipelineConfig, StateConfig
+from open_rag.config.models import ApiConfig, PipelineConfig, StateConfig
 
 __all__ = ["Settings", "load_settings"]
 
@@ -55,6 +55,7 @@ class Settings(BaseSettings):
 
     pipeline: PipelineConfig
     state: StateConfig = Field(default_factory=StateConfig)
+    api: ApiConfig = Field(default_factory=ApiConfig)
 
     @classmethod
     def settings_customise_sources(

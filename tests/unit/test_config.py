@@ -318,3 +318,38 @@ def test_store_config_secrets_never_leak() -> None:
         assert secret not in repr(c)
         assert secret not in c.model_dump_json()
         assert secret not in str(c.model_dump())
+
+
+# ---------------------------------------------------------------------------
+# ApiConfig (M12)
+# ---------------------------------------------------------------------------
+
+
+def test_api_config_defaults_and_env_override(tmp_path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    from open_rag.config.models import ApiConfig
+
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(_FAKE_YAML, encoding="utf-8")
+    settings = load_settings(cfg)
+    assert isinstance(settings.api, ApiConfig)
+    assert settings.api.max_upload_bytes == 100 * 1024 * 1024
+
+    monkeypatch.setenv("OPENRAG_API__MAX_UPLOAD_BYTES", "2048")
+    overridden = load_settings(cfg)
+    assert overridden.api.max_upload_bytes == 2048
+
+
+def test_api_config_rejects_nonpositive_and_unknown_keys(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    from pydantic import ValidationError
+
+    from open_rag.config.models import ApiConfig
+
+    with pytest.raises(ValidationError):
+        ApiConfig(max_upload_bytes=0)
+    with pytest.raises(ValidationError):
+        ApiConfig(max_upload_bytes=-5)
+
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(_FAKE_YAML + "\napi:\n  bogus_key: 1\n", encoding="utf-8")
+    with pytest.raises(ValidationError):
+        load_settings(cfg)
