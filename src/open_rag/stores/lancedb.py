@@ -142,10 +142,19 @@ class LanceDBVectorStore(VectorStore):
 
         async def _ensure() -> None:
             conn = await self._get_client()
-            names = await conn.table_names()
+            list_tables = getattr(conn, "list_tables", None)
+            if callable(list_tables):
+                listed = await list_tables()
+                names = list(getattr(listed, "tables", listed))
+            else:
+                names = await conn.table_names()
             if name not in names:
                 schema = self._build_schema(dim, model_version)
-                self._table = await conn.create_empty_table(name, schema=schema)
+                create_empty = getattr(conn, "create_empty_table", None)
+                if callable(create_empty):
+                    self._table = await create_empty(name, schema=schema)
+                else:
+                    self._table = await conn.create_table(name, schema=schema)
                 return
 
             tbl = await conn.open_table(name)

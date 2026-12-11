@@ -136,6 +136,7 @@ class QdrantVectorStore:
             self._client = AsyncQdrantClient(
                 grpc_port=self._cfg.grpc_port,
                 prefer_grpc=self._cfg.prefer_grpc,
+                check_compatibility=False,
                 **kwargs,
             )
         return self._client

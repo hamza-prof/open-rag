@@ -150,10 +150,21 @@ class WeaviateVectorStore(VectorStore):
                 create_kwargs: dict[str, Any] = {"name": name, "description": desc}
                 try:
                     wcfg = require_sdk("weaviate.classes.config", "weaviate")
-                    create_kwargs["vectorizer_config"] = wcfg.Configure.Vectorizer.none()
-                    create_kwargs["vector_index_config"] = wcfg.Configure.VectorIndex.hnsw(
-                        distance_metric=wcfg.VectorDistances.COSINE
-                    )
+                    create_kwargs["properties"] = [
+                        wcfg.Property(name="chunk_id", data_type=wcfg.DataType.TEXT)
+                    ]
+                    vectors_cfg = getattr(wcfg.Configure, "Vectors", None)
+                    if vectors_cfg is not None and hasattr(vectors_cfg, "self_provided"):
+                        create_kwargs["vector_config"] = vectors_cfg.self_provided(
+                            vector_index_config=wcfg.Configure.VectorIndex.hnsw(
+                                distance_metric=wcfg.VectorDistances.COSINE
+                            )
+                        )
+                    else:
+                        create_kwargs["vectorizer_config"] = wcfg.Configure.Vectorizer.none()
+                        create_kwargs["vector_index_config"] = wcfg.Configure.VectorIndex.hnsw(
+                            distance_metric=wcfg.VectorDistances.COSINE
+                        )
                 except ImportError:
                     pass
                 await client.collections.create(**create_kwargs)

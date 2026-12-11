@@ -120,17 +120,55 @@ class MilvusVectorStore(VectorStore):
             desc = json.dumps(
                 {"embedding_model": model_version, "embedding_dimensions": int(dim)}, sort_keys=True
             )
-            await self._run(
-                lambda: client.create_collection(
-                    collection_name=name,
-                    dimension=int(dim),
-                    metric_type="COSINE",
-                    id_type="string",
-                    max_length=64,
-                    description=desc,
-                    consistency_level=self._cfg.consistency_level,
+            create_schema = getattr(client, "create_schema", None)
+            prepare_index = getattr(client, "prepare_index_params", None)
+            if callable(create_schema) and callable(prepare_index):
+                pymilvus = require_sdk("pymilvus", "milvus")
+
+                def _create_with_schema() -> None:
+                    schema = create_schema(
+                        auto_id=False,
+                        enable_dynamic_field=True,
+                        description=desc,
+                    )
+                    schema.add_field(
+                        field_name="id",
+                        datatype=pymilvus.DataType.VARCHAR,
+                        max_length=64,
+                        is_primary=True,
+                    )
+                    schema.add_field(
+                        field_name="vector",
+                        datatype=pymilvus.DataType.FLOAT_VECTOR,
+                        dim=int(dim),
+                    )
+                    idx = prepare_index()
+                    idx.add_index(
+                        field_name="vector",
+                        index_type="AUTOINDEX",
+                        metric_type="COSINE",
+                    )
+                    client.create_collection(
+                        collection_name=name,
+                        schema=schema,
+                        index_params=idx,
+                        consistency_level=self._cfg.consistency_level,
+                        properties={"openrag_meta": desc},
+                    )
+
+                await self._run(_create_with_schema)
+            else:
+                await self._run(
+                    lambda: client.create_collection(
+                        collection_name=name,
+                        dimension=int(dim),
+                        metric_type="COSINE",
+                        id_type="string",
+                        max_length=64,
+                        description=desc,
+                        consistency_level=self._cfg.consistency_level,
+                    )
                 )
-            )
             self._gate = (dim, model_version)
             return
 
@@ -140,7 +178,11 @@ class MilvusVectorStore(VectorStore):
             raise StoreDimensionError(
                 f"collection '{name}' has vector size {rec_dim}, requested {dim}"
             )
-        meta = _parse_desc_meta(desc_info.get("description"))
+        props = desc_info.get("properties")
+        raw_meta = desc_info.get("description") or (
+            props.get("openrag_meta") if isinstance(props, dict) else None
+        )
+        meta = _parse_desc_meta(raw_meta)
         if meta is not None:
             meta_dim = meta.get("embedding_dimensions")
             if meta_dim is not None and int(meta_dim) != dim:
@@ -151,6 +193,17 @@ class MilvusVectorStore(VectorStore):
             if rec_model is not None and rec_model != model_version:
                 raise StoreMetadataError(
                     f"collection '{name}' was built with model {rec_model!r}, "
+                    f"requested {model_version!r}"
+                )
+        elif self._gate is not None:
+            gate_dim, gate_model = self._gate
+            if gate_dim != dim:
+                raise StoreDimensionError(
+                    f"collection '{name}' has vector size {gate_dim}, requested {dim}"
+                )
+            if gate_model != model_version:
+                raise StoreMetadataError(
+                    f"collection '{name}' was built with model {gate_model!r}, "
                     f"requested {model_version!r}"
                 )
         self._gate = (dim, model_version)
@@ -188,10 +241,19 @@ class MilvusVectorStore(VectorStore):
         client = self._get_client()
         name = self._cfg.collection
         expr = transpile_filter(filter) or 'id != ""'
-        res = await self._run(lambda: client.delete(collection_name=name, filter=expr))
-        if isinstance(res, Mapping):
-            return int(res.get("delete_count", 0))
-        return 0
+        rows = await self._run(
+            lambda: client.query(
+                collection_name=name,
+                filter=expr,
+                output_fields=["id"],
+                limit=16384,
+            )
+        )
+        if not rows:
+            return 0
+        pids = [str(r["id"]) for r in rows]
+        await self._run(lambda: client.delete(collection_name=name, ids=pids))
+        return len(pids)
 
     async def set_payload(self, ids: list[str], payload: dict[str, Any]) -> None:
         if not ids:
@@ -214,7 +276,7 @@ class MilvusVectorStore(VectorStore):
                 collection_name=name,
                 filter=flt,
                 output_fields=["id", "chunk_id"],
-                limit=limit + 1,
+                limit=max(limit + 1, 16384),
             )
         )
         ordered = sorted(rows, key=lambda r: str(r["id"]))
