@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block title %}Chunks — {{ doc.path }} — OpenRAG{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Chunk Inspector</h1>
+    <p class="page-subtitle mono">{{ doc.path }}</p>
+  </div>
+  <a href="/documents" class="btn">All Documents</a>
+</div>
+
+<div class="card">
+  <div class="kv-grid">
+    <div class="kv-item"><div class="kv-key">Doc ID</div><div class="kv-val mono" style="font-size: 12px;">{{ doc.doc_id }}</div></div>
+    <div class="kv-item"><div class="kv-key">Status</div><div class="kv-val"><span class="badge badge-{{ doc.status }}">{{ doc.status }}</span></div></div>
+    <div class="kv-item"><div class="kv-key">Total Chunks</div><div class="kv-val">{{ all_chunk_count }}</div></div>
+    <div class="kv-item"><div class="kv-key">Parser</div><div class="kv-val" style="font-size: 13px;">{{ doc.parser_version }}</div></div>
+    <div class="kv-item"><div class="kv-key">Chunker</div><div class="kv-val" style="font-size: 13px;">{{ doc.chunker_version }}</div></div>
+    <div class="kv-item"><div class="kv-key">Embedder</div><div class="kv-val" style="font-size: 13px;">{{ doc.embed_model }} ({{ doc.embed_dims }}d)</div></div>
+  </div>
+</div>
+
+<form
+  action="/documents/{{ doc.doc_id }}"
+  method="get"
+  class="filter-bar"
+  hx-get="/documents/{{ doc.doc_id }}"
+  hx-target="#chunks-list"
+  hx-swap="outerHTML"
+  hx-push-url="true"
+  hx-trigger="keyup changed delay:250ms from:input, change from:select, submit"
+>
+  <input
+    type="search"
+    name="q"
+    value="{{ q }}"
+    placeholder="Search chunk text or section..."
+    class="input input-grow"
+  >
+  <select name="section" class="select">
+    <option value=""{% if not section_filter %} selected{% endif %}>All sections</option>
+    {% for sec in sections %}
+      <option value="{{ sec }}"{% if section_filter == sec %} selected{% endif %}>{{ sec }}</option>
+    {% endfor %}
+  </select>
+  <button type="submit" class="btn">Filter</button>
+</form>
+
+{% include "partials/chunks_list.html" %}
+{% endblock %}

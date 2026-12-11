@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}Not Found — OpenRAG{% endblock %}
+{% block content %}
+<div class="card">
+  <h1 class="page-title">Not Found</h1>
+  <p class="page-subtitle">{{ message | default("The requested resource could not be found.") }}</p>
+  <div style="margin-top: 16px;">
+    <a href="{{ back_url | default('/') }}" class="btn">Go back</a>
+  </div>
+</div>
+{% endblock %}

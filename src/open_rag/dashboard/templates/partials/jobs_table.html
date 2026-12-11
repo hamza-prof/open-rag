@@ -1,0 +1,74 @@
+<div
+  id="jobs-table-container"
+  {% if has_active_jobs %}
+  hx-get="/jobs"
+  hx-trigger="every 2s"
+  hx-swap="outerHTML"
+  {% endif %}
+>
+  {% if error_message %}
+    <div class="alert alert-error">{{ error_message }}</div>
+  {% endif %}
+  {% if info_message %}
+    <div class="alert alert-info">{{ info_message }}</div>
+  {% endif %}
+
+  <div class="card">
+    {% if jobs %}
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Job ID</th>
+              <th>State</th>
+              <th>Started</th>
+              <th>Finished</th>
+              <th>Counts</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for job in jobs %}
+              <tr>
+                <td class="mono"><a href="/jobs/{{ job.id }}">{{ job.id }}</a></td>
+                <td><span class="badge badge-{{ job.state }}">{{ job.state }}</span></td>
+                <td>{{ job.started.strftime('%Y-%m-%d %H:%M:%S UTC') if job.started else 'Queued' }}</td>
+                <td>{{ job.finished.strftime('%Y-%m-%d %H:%M:%S UTC') if job.finished else '-' }}</td>
+                <td>
+                  {% if job.report %}
+                    +{{ job.report.added }} ~{{ job.report.modified }} moved={{ job.report.moved }} -{{ job.report.deleted }}
+                    {% if job.report.errors %}
+                      <span class="badge badge-failed">{{ job.report.errors | length }} error(s)</span>
+                    {% endif %}
+                  {% elif job.error %}
+                    <span class="muted">{{ job.error }}</span>
+                  {% else %}
+                    <span class="muted">In progress...</span>
+                  {% endif %}
+                </td>
+                <td>
+                  <div class="actions-row">
+                    <a href="/jobs/{{ job.id }}" class="btn btn-sm">Details</a>
+                    {% if job.state in ('queued', 'running') %}
+                      <form
+                        action="/jobs/{{ job.id }}/cancel"
+                        method="post"
+                        hx-post="/jobs/{{ job.id }}/cancel"
+                        hx-target="#jobs-table-container"
+                        hx-swap="outerHTML"
+                      >
+                        <button type="submit" class="btn btn-sm btn-danger">Cancel</button>
+                      </form>
+                    {% endif %}
+                  </div>
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    {% else %}
+      <div class="empty-state">No ingestion jobs yet. Click <strong>Run Ingest</strong> to start one.</div>
+    {% endif %}
+  </div>
+</div>

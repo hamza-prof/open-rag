@@ -1,0 +1,41 @@
+<div id="config-editor">
+  {% if error_message %}
+    <div class="alert alert-error">{{ error_message }}</div>
+  {% endif %}
+  {% if success_message %}
+    <div class="alert alert-success">{{ success_message }}</div>
+  {% endif %}
+
+  <div class="card">
+    <h2 class="card-title">Active Stages</h2>
+    <div class="kv-grid">
+      {% for label, value in stage_cards %}
+        <div class="kv-item">
+          <div class="kv-key">{{ label }}</div>
+          <div class="kv-val mono" style="font-size: 13px;">{{ value }}</div>
+        </div>
+      {% endfor %}
+    </div>
+  </div>
+
+  <div class="card">
+    <h2 class="card-title">YAML Settings</h2>
+    {% if has_active_jobs %}
+      <div class="alert alert-info">A job is currently running. Config saves are locked until active jobs finish.</div>
+    {% endif %}
+    <form
+      action="/config"
+      method="post"
+      hx-post="/config"
+      hx-target="#config-editor"
+      hx-swap="outerHTML"
+    >
+      <textarea name="config_yaml" class="yaml-editor" spellcheck="false">{{ config_yaml }}</textarea>
+      <div class="actions-row" style="justify-content: flex-end; margin-top: 12px;">
+        <button type="submit" class="btn btn-primary"{% if has_active_jobs %} disabled{% endif %}>
+          Apply Config
+        </button>
+      </div>
+    </form>
+  </div>
+</div>

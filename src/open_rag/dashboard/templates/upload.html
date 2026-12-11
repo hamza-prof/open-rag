@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block title %}Upload — OpenRAG{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Upload Documents</h1>
+    <p class="page-subtitle">Stream one or more files into the active source directory with automatic content deduplication.</p>
+  </div>
+</div>
+
+<div class="card">
+  <div class="actions-row" style="margin-bottom: 12px;">
+    <span class="muted">Allowed extensions:</span>
+    {% for ext in allowed_exts %}
+      <span class="badge">{{ ext }}</span>
+    {% endfor %}
+    <span class="muted">Max file size: <strong>{{ max_upload_label }}</strong></span>
+  </div>
+
+  <form
+    action="/upload"
+    method="post"
+    enctype="multipart/form-data"
+    hx-post="/upload"
+    hx-encoding="multipart/form-data"
+    hx-target="#upload-results"
+    hx-swap="innerHTML"
+  >
+    <div class="dropzone" data-dropzone>
+      <p style="margin: 0 0 10px;"><strong>Drag &amp; drop files here</strong> or choose files from your computer</p>
+      <input type="file" name="files" multiple class="input">
+      <div class="dropzone-files" data-selected-files>No files selected yet.</div>
+    </div>
+
+    <div class="actions-row" style="justify-content: space-between;">
+      <label class="checkbox-label">
+        <input type="checkbox" name="ingest" value="true">
+        <span>Ingest after upload (starts one job for all saved files)</span>
+      </label>
+      <button type="submit" class="btn btn-primary">Upload Files</button>
+    </div>
+  </form>
+</div>
+
+<div id="upload-results">
+  {% if upload_submitted %}
+    {% include "partials/upload_results.html" %}
+  {% endif %}
+</div>
+{% endblock %}

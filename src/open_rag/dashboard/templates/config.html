@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}Config — OpenRAG{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Pipeline Configuration</h1>
+    <p class="page-subtitle">Inspect active settings and apply validated in-memory updates.</p>
+  </div>
+</div>
+
+<div class="alert alert-warning">
+  Changes apply <strong>in memory only</strong> until the server restarts (<code>config.yaml</code> on disk is not modified).
+  Masked <code>**********</code> secret values are preserved automatically unless you enter a new value.
+</div>
+
+{% include "partials/config_editor.html" %}
+{% endblock %}

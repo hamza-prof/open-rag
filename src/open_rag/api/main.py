@@ -8,10 +8,13 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI
+from fastapi.staticfiles import StaticFiles
 
 from open_rag.api.events import JobEventBroker
 from open_rag.api.routes import AppRuntime, router
 from open_rag.config.settings import Settings, load_settings
+from open_rag.dashboard import STATIC_DIR
+from open_rag.dashboard import router as dashboard_router
 from open_rag.indexing.state import SQLiteStateStore
 from open_rag.interfaces.state import StateStore
 from open_rag.observability.logfire import LogfireRecorder
@@ -65,7 +68,8 @@ def create_app(
             active_store = SQLiteStateStore(db_path)
 
         active_runner: JobRunner = runner if runner is not None else AsyncioJobRunner()
-        active_runner.subscribe(LogfireRecorder())
+        metrics_recorder = LogfireRecorder()
+        active_runner.subscribe(metrics_recorder)
         broker = JobEventBroker()
         broker.attach(active_runner)
 
@@ -76,6 +80,7 @@ def create_app(
             owns_state_store=owns_store,
             runner=active_runner,
             broker=broker,
+            metrics=metrics_recorder,
             upload_dir=Path(upload_dir) if upload_dir is not None else None,
         )
         try:
@@ -87,7 +92,9 @@ def create_app(
                 rt.state_store.close()
 
     fastapi_app = FastAPI(title="OpenRAG API", version="0.1.0", lifespan=lifespan)
+    fastapi_app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="dashboard-static")
     fastapi_app.include_router(router)
+    fastapi_app.include_router(dashboard_router)
     return fastapi_app
 
 

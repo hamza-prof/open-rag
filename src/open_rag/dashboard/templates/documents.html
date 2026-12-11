@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block title %}Documents — OpenRAG{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Documents</h1>
+    <p class="page-subtitle">Browse indexed documents in the manifest and inspect stored chunks.</p>
+  </div>
+  <a href="/upload" class="btn btn-primary">Upload Documents</a>
+</div>
+
+<form
+  action="/documents"
+  method="get"
+  class="filter-bar"
+  hx-get="/documents"
+  hx-target="#documents-table"
+  hx-swap="outerHTML"
+  hx-push-url="true"
+  hx-trigger="keyup changed delay:250ms from:input, change from:select, submit"
+>
+  <input
+    type="search"
+    name="q"
+    value="{{ q }}"
+    placeholder="Search by path or doc_id..."
+    class="input input-grow"
+  >
+  <select name="status" class="select">
+    <option value=""{% if not status_filter %} selected{% endif %}>All statuses</option>
+    <option value="committed"{% if status_filter == 'committed' %} selected{% endif %}>Committed</option>
+    <option value="in_progress"{% if status_filter == 'in_progress' %} selected{% endif %}>In progress</option>
+    <option value="failed"{% if status_filter == 'failed' %} selected{% endif %}>Failed</option>
+  </select>
+  <button type="submit" class="btn">Filter</button>
+</form>
+
+{% include "partials/documents_table.html" %}
+{% endblock %}

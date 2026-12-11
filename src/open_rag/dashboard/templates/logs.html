@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% block title %}Logs — OpenRAG{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Live Event Logs</h1>
+    <p class="page-subtitle">Real-time Server-Sent Events (SSE) stream from the ingestion job runner.</p>
+  </div>
+</div>
+
+<form
+  action="/logs"
+  method="get"
+  class="filter-bar"
+  hx-get="/logs"
+  hx-target="body"
+  hx-swap="innerHTML"
+  hx-push-url="true"
+  hx-trigger="change from:select, submit"
+>
+  <label for="log-run-select" class="muted">Run filter:</label>
+  <select id="log-run-select" name="run_id" class="select">
+    <option value=""{% if not selected_run_id %} selected{% endif %}>All runs</option>
+    {% for j in jobs %}
+      <option value="{{ j.id }}"{% if selected_run_id == j.id %} selected{% endif %}>
+        {{ j.id }} ({{ j.state }})
+      </option>
+    {% endfor %}
+  </select>
+  <button type="submit" class="btn">Switch</button>
+</form>
+
+<div
+  class="card"
+  data-log-stream
+  data-stream-url="{{ stream_url }}"
+  data-single-run="{{ 'true' if selected_run_id else 'false' }}"
+>
+  <div class="page-header" style="margin-bottom: 10px;">
+    <div class="actions-row">
+      <h2 class="card-title" style="margin: 0;">Stream</h2>
+      <span class="badge" data-stream-status>Connecting...</span>
+    </div>
+    <div class="actions-row">
+      <label class="checkbox-label">
+        <input type="checkbox" data-auto-scroll checked>
+        <span>Auto-scroll</span>
+      </label>
+      <button type="button" class="btn btn-sm" data-clear-logs>Clear</button>
+    </div>
+  </div>
+  <div class="log-terminal"></div>
+</div>
+{% endblock %}

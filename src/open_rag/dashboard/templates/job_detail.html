@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block title %}Job {{ job.id }} — OpenRAG{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Job <span class="mono">{{ job.id }}</span></h1>
+    <p class="page-subtitle">Run summary, counts, errors, and live event feed.</p>
+  </div>
+  <div class="actions-row">
+    <a href="/jobs" class="btn">All Jobs</a>
+    <a href="/logs?run_id={{ job.id }}" class="btn">Full Log View</a>
+  </div>
+</div>
+
+{% include "partials/job_detail_body.html" %}
+
+<div
+  class="card"
+  data-log-stream
+  data-stream-url="/api/v1/logs?run_id={{ job.id }}"
+  data-single-run="true"
+>
+  <div class="page-header" style="margin-bottom: 10px;">
+    <div class="actions-row">
+      <h2 class="card-title" style="margin: 0;">Live Event Feed</h2>
+      <span class="badge" data-stream-status>Idle</span>
+    </div>
+    <div class="actions-row">
+      <label class="checkbox-label">
+        <input type="checkbox" data-auto-scroll checked>
+        <span>Auto-scroll</span>
+      </label>
+      <button type="button" class="btn btn-sm" data-clear-logs>Clear</button>
+    </div>
+  </div>
+  <div class="log-terminal"></div>
+</div>
+{% endblock %}

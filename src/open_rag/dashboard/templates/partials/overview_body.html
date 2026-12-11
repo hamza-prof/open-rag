@@ -1,0 +1,77 @@
+<div id="overview-body">
+  <div class="stats-grid">
+    <div class="stat-card">
+      <div class="stat-label">Indexed Documents</div>
+      <div class="stat-value">{{ doc_counts.total }}</div>
+      <div class="stat-meta">
+        {{ doc_counts.committed }} committed · {{ doc_counts.in_progress }} in progress · {{ doc_counts.failed }} failed
+      </div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Stored Chunks</div>
+      <div class="stat-value">{{ total_chunks }}</div>
+      <div class="stat-meta">Across all tracked documents</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Active Pipeline</div>
+      <div class="stat-value" style="font-size: 16px;">{{ pipeline_summary.embedder }} &rarr; {{ pipeline_summary.store }}</div>
+      <div class="stat-meta">
+        source: {{ pipeline_summary.source }} · parser: {{ pipeline_summary.parser }} · chunker: {{ pipeline_summary.chunker }}
+      </div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Latest Job</div>
+      {% if latest_job %}
+        <div class="stat-value" style="font-size: 18px;">
+          <span class="badge badge-{{ latest_job.state }}">{{ latest_job.state }}</span>
+        </div>
+        <div class="stat-meta">
+          <a href="/jobs/{{ latest_job.id }}">{{ latest_job.id[:12] }}</a>
+        </div>
+      {% else %}
+        <div class="stat-value" style="font-size: 18px;">None yet</div>
+        <div class="stat-meta">Click Run Ingest to start</div>
+      {% endif %}
+    </div>
+  </div>
+
+  <div class="card">
+    <h2 class="card-title">Recent Jobs</h2>
+    {% if recent_jobs %}
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Job ID</th>
+              <th>State</th>
+              <th>Started</th>
+              <th>Summary</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for job in recent_jobs %}
+              <tr>
+                <td class="mono"><a href="/jobs/{{ job.id }}">{{ job.id[:12] }}</a></td>
+                <td><span class="badge badge-{{ job.state }}">{{ job.state }}</span></td>
+                <td>{{ job.started.strftime('%Y-%m-%d %H:%M:%S UTC') if job.started else 'Queued' }}</td>
+                <td>
+                  {% if job.report %}
+                    +{{ job.report.added }} ~{{ job.report.modified }} moved={{ job.report.moved }} -{{ job.report.deleted }}
+                  {% elif job.error %}
+                    <span class="muted">{{ job.error }}</span>
+                  {% else %}
+                    <span class="muted">Waiting</span>
+                  {% endif %}
+                </td>
+                <td><a href="/jobs/{{ job.id }}" class="btn btn-sm">Inspect</a></td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    {% else %}
+      <div class="empty-state">No ingestion jobs have run in this server session yet.</div>
+    {% endif %}
+  </div>
+</div>

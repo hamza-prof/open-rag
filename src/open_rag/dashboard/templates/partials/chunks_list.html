@@ -1,0 +1,86 @@
+<div id="chunks-list">
+  {% if chunks %}
+    <div class="pagination" style="margin-top: 0; margin-bottom: 12px;">
+      <span class="muted">
+        Showing {{ start_idx }}&ndash;{{ end_idx }} of {{ total_matching }} matching chunk(s) (page {{ page }} of {{ total_pages }})
+      </span>
+      <div class="actions-row">
+        {% if prev_url %}
+          <a
+            href="{{ prev_url }}"
+            class="btn btn-sm"
+            hx-get="{{ prev_url }}"
+            hx-target="#chunks-list"
+            hx-swap="outerHTML"
+            hx-push-url="true"
+          >Previous</a>
+        {% endif %}
+        {% if next_url %}
+          <a
+            href="{{ next_url }}"
+            class="btn btn-sm"
+            hx-get="{{ next_url }}"
+            hx-target="#chunks-list"
+            hx-swap="outerHTML"
+            hx-push-url="true"
+          >Next</a>
+        {% endif %}
+      </div>
+    </div>
+
+    {% for item in chunks %}
+      <div class="chunk-card">
+        <div class="chunk-meta">
+          <div class="actions-row">
+            <strong>#{{ item.number }}</strong>
+            {% if item.chunk.section %}
+              <span class="badge badge-info">{{ item.chunk.section }}</span>
+            {% endif %}
+            <span class="mono muted">{{ item.chunk.pos_key }}</span>
+          </div>
+          <div class="actions-row muted">
+            <span>{{ item.word_count }} words · {{ item.char_count }} chars</span>
+            <span class="mono" title="{{ item.chunk.chunk_id }}">{{ item.chunk.chunk_id[:16] }}</span>
+          </div>
+        </div>
+        <pre class="chunk-text">{{ item.chunk.text }}</pre>
+      </div>
+    {% endfor %}
+
+    <div class="pagination">
+      <span class="muted">Page {{ page }} of {{ total_pages }}</span>
+      <div class="actions-row">
+        {% if prev_url %}
+          <a
+            href="{{ prev_url }}"
+            class="btn btn-sm"
+            hx-get="{{ prev_url }}"
+            hx-target="#chunks-list"
+            hx-swap="outerHTML"
+            hx-push-url="true"
+          >Previous</a>
+        {% endif %}
+        {% if next_url %}
+          <a
+            href="{{ next_url }}"
+            class="btn btn-sm"
+            hx-get="{{ next_url }}"
+            hx-target="#chunks-list"
+            hx-swap="outerHTML"
+            hx-push-url="true"
+          >Next</a>
+        {% endif %}
+      </div>
+    </div>
+  {% else %}
+    <div class="card">
+      <div class="empty-state">
+        {% if q or section_filter %}
+          No chunks match the current search or section filter.
+        {% else %}
+          No chunks are stored for this document.
+        {% endif %}
+      </div>
+    </div>
+  {% endif %}
+</div>

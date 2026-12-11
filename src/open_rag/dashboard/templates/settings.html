@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}Settings — OpenRAG{% endblock %}
+{% block content %}
+<div class="settings-stack">
+  <div class="page-header">
+    <div>
+      <h1 class="page-title">Pipeline Settings</h1>
+      <p class="page-subtitle">Choose how documents are read, split, turned into numbers, and stored.</p>
+    </div>
+    <a href="/config" class="btn">Raw YAML Editor</a>
+  </div>
+
+  <div class="alert alert-warning">
+    Changes apply <strong>in memory only</strong> until the server restarts (<code>config.yaml</code> on disk stays unchanged).
+    Leave secret boxes blank to keep an existing key or your <code>.env</code> value.
+  </div>
+
+  {% include "partials/settings_form.html" %}
+</div>
+{% endblock %}

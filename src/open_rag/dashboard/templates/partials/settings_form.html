@@ -1,0 +1,710 @@
+<div id="settings-form-container">
+  {% if error_message %}
+    <div class="alert alert-error">{{ error_message }}</div>
+  {% endif %}
+  {% if success_message %}
+    <div class="alert alert-success">{{ success_message }}</div>
+  {% endif %}
+  {% if has_active_jobs %}
+    <div class="alert alert-info">A job is currently running. Settings cannot be saved until active jobs finish.</div>
+  {% endif %}
+
+  <form
+    action="/settings"
+    method="post"
+    hx-post="/settings"
+    hx-target="#settings-form-container"
+    hx-swap="outerHTML"
+  >
+    {# ── 1. Document Source & Parser ───────────────────────────────────── #}
+    <div class="card">
+      <div class="section-head">
+        <div>
+          <h2 class="card-title">Document Source &amp; Parser</h2>
+          <p class="section-desc" data-stage-desc="source">
+            {% if form.source_type == 'upload' %}
+              Reads files uploaded through the API or Upload tab.
+            {% else %}
+              Scans a folder on this machine for supported documents.
+            {% endif %}
+          </p>
+        </div>
+        <span
+          class="badge badge-info"
+          data-stage-badge="source"
+        >{{ 'Upload Folder' if form.source_type == 'upload' else ('Test Source' if form.source_type == 'fake' else 'Local Folder') }}</span>
+      </div>
+
+      <div class="form-grid">
+        <label class="field">
+          <span class="field-label">Source Type</span>
+          <select name="source_type" class="select" data-stage-select="source">
+            <option
+              value="local"
+              data-badge="Local Folder"
+              data-badge-class="badge-info"
+              data-desc="Scans a folder on this machine for supported documents."
+              {% if form.source_type == 'local' %} selected{% endif %}
+            >local (folder on disk)</option>
+            <option
+              value="upload"
+              data-badge="Upload Folder"
+              data-badge-class="badge-info"
+              data-desc="Reads files uploaded through the API or Upload tab."
+              {% if form.source_type == 'upload' %} selected{% endif %}
+            >upload (uploaded files dir)</option>
+            {% if form.source_type == 'fake' %}
+              <option
+                value="fake"
+                data-badge="Test Source"
+                data-badge-class="badge-cancelled"
+                data-desc="In-memory source used for offline tests."
+                selected
+              >fake (test source)</option>
+            {% endif %}
+          </select>
+        </label>
+
+        <label class="field">
+          <span class="field-label">Parser</span>
+          <select name="parser_type" class="select">
+            <option value="auto"{% if form.parser_type == 'auto' %} selected{% endif %}>auto (detect by extension)</option>
+            <option value="markdown"{% if form.parser_type == 'markdown' %} selected{% endif %}>markdown (.md)</option>
+            <option value="pdf"{% if form.parser_type == 'pdf' %} selected{% endif %}>pdf (Docling)</option>
+            <option value="html"{% if form.parser_type == 'html' %} selected{% endif %}>html (.html)</option>
+            <option value="docx"{% if form.parser_type == 'docx' %} selected{% endif %}>docx (.docx)</option>
+            <option value="txt"{% if form.parser_type == 'txt' %} selected{% endif %}>txt (.txt)</option>
+            {% if form.parser_type == 'fake' %}
+              <option value="fake" selected>fake (test parser)</option>
+            {% endif %}
+          </select>
+        </label>
+      </div>
+
+      <div class="stage-panel" data-stage-group="source" data-stage-value="local"{% if form.source_type != 'local' %} hidden{% endif %}>
+        <div class="form-grid">
+          <label class="field field-full">
+            <span class="field-label">Local Folder Path</span>
+            <input type="text" name="local_path" value="{{ form.local_path }}" class="input">
+            <span class="field-hint">Folder containing your .md, .pdf, .html, .docx, or .txt files.</span>
+          </label>
+        </div>
+      </div>
+
+      <div class="stage-panel" data-stage-group="source" data-stage-value="upload"{% if form.source_type != 'upload' %} hidden{% endif %}>
+        <div class="form-grid">
+          <label class="field field-full">
+            <span class="field-label">Upload Directory</span>
+            <input type="text" name="upload_dir" value="{{ form.upload_dir }}" class="input">
+            <span class="field-hint">Directory where uploaded files are saved before indexing.</span>
+          </label>
+        </div>
+      </div>
+    </div>
+
+    {# ── 2. Chunking Strategy ──────────────────────────────────────────── #}
+    <div class="card">
+      <div class="section-head">
+        <div>
+          <h2 class="card-title">Chunking Strategy</h2>
+          <p class="section-desc" data-stage-desc="chunker">
+            {% if form.chunker_type == 'semantic' %}
+              Splits text when the topic shifts between neighboring sentences.
+            {% elif form.chunker_type == 'section' %}
+              Keeps each heading section together up to the max token budget.
+            {% elif form.chunker_type == 'fixed' %}
+              Packs elements into equal-sized token windows with overlap.
+            {% else %}
+              Splits cleanly by paragraphs, sentences, and words up to a token limit.
+            {% endif %}
+          </p>
+        </div>
+        <span
+          class="badge badge-info"
+          data-stage-badge="chunker"
+        >{{ 'AI Similarity' if form.chunker_type == 'semantic' else ('Heading-Scoped' if form.chunker_type == 'section' else ('Fixed Window' if form.chunker_type == 'fixed' else ('Test Chunker' if form.chunker_type == 'fake' else 'Token-Aware'))) }}</span>
+      </div>
+
+      <div class="form-grid">
+        <label class="field field-full">
+          <span class="field-label">Chunker</span>
+          <select name="chunker_type" class="select" data-stage-select="chunker">
+            <option
+              value="recursive"
+              data-badge="Token-Aware"
+              data-badge-class="badge-info"
+              data-desc="Splits cleanly by paragraphs, sentences, and words up to a token limit."
+              {% if form.chunker_type == 'recursive' %} selected{% endif %}
+            >recursive (token-aware)</option>
+            <option
+              value="fixed"
+              data-badge="Fixed Window"
+              data-badge-class="badge-info"
+              data-desc="Packs elements into equal-sized token windows with overlap."
+              {% if form.chunker_type == 'fixed' %} selected{% endif %}
+            >fixed (token window)</option>
+            <option
+              value="section"
+              data-badge="Heading-Scoped"
+              data-badge-class="badge-info"
+              data-desc="Keeps each heading section together up to the max token budget."
+              {% if form.chunker_type == 'section' %} selected{% endif %}
+            >section (heading-scoped)</option>
+            <option
+              value="semantic"
+              data-badge="AI Similarity"
+              data-badge-class="badge-success"
+              data-desc="Splits text when the topic shifts between neighboring sentences."
+              {% if form.chunker_type == 'semantic' %} selected{% endif %}
+            >semantic (embedding similarity)</option>
+            {% if form.chunker_type == 'fake' %}
+              <option
+                value="fake"
+                data-badge="Test Chunker"
+                data-badge-class="badge-cancelled"
+                data-desc="In-memory chunker used for offline tests."
+                selected
+              >fake (test chunker)</option>
+            {% endif %}
+          </select>
+        </label>
+      </div>
+
+      <div class="stage-panel" data-stage-group="chunker" data-stage-value="recursive"{% if form.chunker_type != 'recursive' %} hidden{% endif %}>
+        <div class="form-grid">
+          <label class="field">
+            <span class="field-label">Chunk Size (tokens)</span>
+            <input type="number" min="1" name="recursive_chunk_size" value="{{ form.recursive_chunk_size }}" class="input">
+          </label>
+          <label class="field">
+            <span class="field-label">Overlap (tokens)</span>
+            <input type="number" min="0" name="recursive_overlap" value="{{ form.recursive_overlap }}" class="input">
+          </label>
+        </div>
+      </div>
+
+      <div class="stage-panel" data-stage-group="chunker" data-stage-value="fixed"{% if form.chunker_type != 'fixed' %} hidden{% endif %}>
+        <div class="form-grid">
+          <label class="field">
+            <span class="field-label">Chunk Size (tokens)</span>
+            <input type="number" min="1" name="fixed_chunk_size" value="{{ form.fixed_chunk_size }}" class="input">
+          </label>
+          <label class="field">
+            <span class="field-label">Overlap (tokens)</span>
+            <input type="number" min="0" name="fixed_overlap" value="{{ form.fixed_overlap }}" class="input">
+          </label>
+        </div>
+      </div>
+
+      <div class="stage-panel" data-stage-group="chunker" data-stage-value="section"{% if form.chunker_type != 'section' %} hidden{% endif %}>
+        <div class="form-grid">
+          <label class="field">
+            <span class="field-label">Max Chunk Size (tokens)</span>
+            <input type="number" min="1" name="section_max_chunk_size" value="{{ form.section_max_chunk_size }}" class="input">
+          </label>
+        </div>
+      </div>
+
+      <div class="stage-panel" data-stage-group="chunker" data-stage-value="semantic"{% if form.chunker_type != 'semantic' %} hidden{% endif %}>
+        <div class="form-grid">
+          <label class="field">
+            <span class="field-label">Embedding Provider</span>
+            <select name="semantic_provider" class="select" data-sub-select="semantic-provider">
+              <option value="openrouter"{% if form.semantic_provider == 'openrouter' %} selected{% endif %}>openrouter (Cloud)</option>
+              <option value="ollama"{% if form.semantic_provider == 'ollama' %} selected{% endif %}>ollama (Local)</option>
+              <option value="openai"{% if form.semantic_provider == 'openai' %} selected{% endif %}>openai (Cloud)</option>
+            </select>
+          </label>
+          <label class="field">
+            <span class="field-label">Semantic Embed Model</span>
+            <input type="text" name="semantic_embed_model" value="{{ form.semantic_embed_model }}" class="input">
+          </label>
+          <label class="field">
+            <span class="field-label">Max Chunk Size (tokens)</span>
+            <input type="number" min="1" name="semantic_max_chunk_size" value="{{ form.semantic_max_chunk_size }}" class="input">
+          </label>
+          <label class="field">
+            <span class="field-label">Similarity Threshold (0.0&ndash;1.0)</span>
+            <input type="number" step="0.01" min="0" max="1" name="semantic_similarity_threshold" value="{{ form.semantic_similarity_threshold }}" class="input">
+            <span class="field-hint">Higher splits more often when sentence topics change.</span>
+          </label>
+        </div>
+
+        <details class="advanced-box">
+          <summary>Advanced provider override (optional)</summary>
+          <div class="form-grid">
+            <label class="field">
+              <span class="field-label">Base URL (optional)</span>
+              <input type="text" name="semantic_base_url" value="{{ form.semantic_base_url }}" placeholder="Default provider URL" class="input">
+            </label>
+            <label class="field" data-sub-group="semantic-auth"{% if form.semantic_provider == 'ollama' %} hidden{% endif %}>
+              <span class="field-label">API Key (optional)</span>
+              <input
+                type="password"
+                name="semantic_api_key"
+                value=""
+                placeholder="{% if form.semantic_has_key %}Stored (leave blank to keep){% else %}Uses .env / env var{% endif %}"
+                class="input"
+              >
+            </label>
+          </div>
+        </details>
+      </div>
+    </div>
+
+    {# ── 3. Embedder ───────────────────────────────────────────────────── #}
+    <div class="card">
+      <div class="section-head">
+        <div>
+          <h2 class="card-title">Embedder</h2>
+          <p class="section-desc" data-stage-desc="embedder">
+            {% if form.embedder_type == 'ollama' %}
+              Runs locally on your Ollama server with deterministic options.
+            {% elif form.embedder_type == 'openai' %}
+              Hosted OpenAI embeddings API.
+            {% else %}
+              Hosted OpenRouter embeddings API (reads OPENROUTER_API_KEY from .env).
+            {% endif %}
+          </p>
+        </div>
+        <span
+          class="badge {{ 'badge-info' if form.embedder_type == 'ollama' else ('badge-cancelled' if form.embedder_type == 'fake' else 'badge-success') }}"
+          data-stage-badge="embedder"
+        >{{ 'Local Server' if form.embedder_type == 'ollama' else ('Test Embedder' if form.embedder_type == 'fake' else 'Cloud API') }}</span>
+      </div>
+
+      <div class="form-grid">
+        <label class="field field-full">
+          <span class="field-label">Embedder Provider</span>
+          <select name="embedder_type" class="select" data-stage-select="embedder">
+            <option
+              value="openrouter"
+              data-badge="Cloud API"
+              data-badge-class="badge-success"
+              data-desc="Hosted OpenRouter embeddings API (reads OPENROUTER_API_KEY from .env)."
+              {% if form.embedder_type == 'openrouter' %} selected{% endif %}
+            >openrouter (Cloud API)</option>
+            <option
+              value="ollama"
+              data-badge="Local Server"
+              data-badge-class="badge-info"
+              data-desc="Runs locally on your Ollama server with deterministic options."
+              {% if form.embedder_type == 'ollama' %} selected{% endif %}
+            >ollama (Local Server)</option>
+            <option
+              value="openai"
+              data-badge="Cloud API"
+              data-badge-class="badge-success"
+              data-desc="Hosted OpenAI embeddings API."
+              {% if form.embedder_type == 'openai' %} selected{% endif %}
+            >openai (Cloud API)</option>
+            {% if form.embedder_type == 'fake' %}
+              <option
+                value="fake"
+                data-badge="Test Embedder"
+                data-badge-class="badge-cancelled"
+                data-desc="In-memory embedder used for offline tests."
+                selected
+              >fake (test embedder)</option>
+            {% endif %}
+          </select>
+        </label>
+      </div>
+
+      <div class="stage-panel" data-stage-group="embedder" data-stage-value="openrouter"{% if form.embedder_type != 'openrouter' %} hidden{% endif %}>
+        <div class="form-grid">
+          <label class="field">
+            <span class="field-label">Model</span>
+            <input type="text" name="openrouter_model" value="{{ form.openrouter_model }}" class="input">
+          </label>
+          <label class="field">
+            <span class="field-label">Vector Dimensions</span>
+            <input type="number" min="1" name="openrouter_dim" value="{{ form.openrouter_dim }}" class="input">
+          </label>
+          <label class="field field-full">
+            <span class="field-label">OpenRouter API Key</span>
+            <input
+              type="password"
+              name="openrouter_api_key"
+              value=""
+              placeholder="{% if form.openrouter_has_key %}Stored (leave blank to keep){% else %}Uses OPENROUTER_API_KEY from .env{% endif %}"
+              class="input"
+            >
+          </label>
+        </div>
+        <details class="advanced-box">
+          <summary>Advanced endpoint (optional)</summary>
+          <div class="form-grid">
+            <label class="field field-full">
+              <span class="field-label">Base URL</span>
+              <input type="text" name="openrouter_base_url" value="{{ form.openrouter_base_url }}" class="input">
+            </label>
+          </div>
+        </details>
+      </div>
+
+      <div class="stage-panel" data-stage-group="embedder" data-stage-value="ollama"{% if form.embedder_type != 'ollama' %} hidden{% endif %}>
+        <div class="form-grid">
+          <label class="field field-full">
+            <span class="field-label">Ollama Host</span>
+            <input type="text" name="ollama_host" value="{{ form.ollama_host }}" class="input">
+          </label>
+          <label class="field">
+            <span class="field-label">Model</span>
+            <input type="text" name="ollama_model" value="{{ form.ollama_model }}" class="input">
+          </label>
+          <label class="field">
+            <span class="field-label">Vector Dimensions</span>
+            <input type="number" min="1" name="ollama_dim" value="{{ form.ollama_dim }}" class="input">
+          </label>
+        </div>
+      </div>
+
+      <div class="stage-panel" data-stage-group="embedder" data-stage-value="openai"{% if form.embedder_type != 'openai' %} hidden{% endif %}>
+        <div class="form-grid">
+          <label class="field">
+            <span class="field-label">Model</span>
+            <input type="text" name="openai_model" value="{{ form.openai_model }}" class="input">
+          </label>
+          <label class="field">
+            <span class="field-label">Vector Dimensions</span>
+            <input type="number" min="1" name="openai_dim" value="{{ form.openai_dim }}" class="input">
+          </label>
+          <label class="field field-full">
+            <span class="field-label">OpenAI API Key</span>
+            <input
+              type="password"
+              name="openai_api_key"
+              value=""
+              placeholder="{% if form.openai_has_key %}Stored (leave blank to keep){% else %}Uses OPENAI_API_KEY{% endif %}"
+              class="input"
+            >
+          </label>
+        </div>
+        <details class="advanced-box">
+          <summary>Advanced endpoint (optional)</summary>
+          <div class="form-grid">
+            <label class="field field-full">
+              <span class="field-label">Base URL (optional)</span>
+              <input type="text" name="openai_base_url" value="{{ form.openai_base_url }}" placeholder="https://api.openai.com/v1" class="input">
+            </label>
+          </div>
+        </details>
+      </div>
+    </div>
+
+    {# ── 4. Vector Store ───────────────────────────────────────────────── #}
+    <div class="card">
+      <div class="section-head">
+        <div>
+          <h2 class="card-title">Vector Store</h2>
+          <p class="section-desc" data-stage-desc="store">
+            {% if form.store_type == 'pinecone' %}
+              Managed cloud serverless index — no local database server needed.
+            {% elif form.store_type == 'chroma' %}
+              Embedded local folder or remote Chroma HTTP server.
+            {% elif form.store_type == 'pgvector' %}
+              PostgreSQL database with the pgvector extension.
+            {% elif form.store_type == 'weaviate' %}
+              Self-hosted or Weaviate Cloud vector database.
+            {% elif form.store_type == 'milvus' %}
+              Local Milvus Lite .db file or remote Milvus cluster.
+            {% elif form.store_type == 'lancedb' %}
+              Embedded local folder or LanceDB Cloud URI.
+            {% else %}
+              Self-hosted Qdrant server (local Docker or remote host).
+            {% endif %}
+          </p>
+        </div>
+        <span
+          class="badge {{ 'badge-success' if form.store_type == 'pinecone' else ('badge-cancelled' if form.store_type == 'fake' else 'badge-info') }}"
+          data-stage-badge="store"
+        >{{ 'Cloud Serverless' if form.store_type == 'pinecone' else ('Test Store' if form.store_type == 'fake' else 'Local / Self-Hosted') }}</span>
+      </div>
+
+      <div class="form-grid">
+        <label class="field field-full">
+          <span class="field-label">Store Backend</span>
+          <select name="store_type" class="select" data-stage-select="store">
+            <optgroup label="Cloud / Managed">
+              <option
+                value="pinecone"
+                data-badge="Cloud Serverless"
+                data-badge-class="badge-success"
+                data-desc="Managed cloud serverless index — no local database server needed."
+                {% if form.store_type == 'pinecone' %} selected{% endif %}
+              >Pinecone (Cloud Serverless)</option>
+            </optgroup>
+            <optgroup label="Local or Self-Hosted">
+              <option
+                value="qdrant"
+                data-badge="Local / Self-Hosted"
+                data-badge-class="badge-info"
+                data-desc="Self-hosted Qdrant server (local Docker or remote host)."
+                {% if form.store_type == 'qdrant' %} selected{% endif %}
+              >Qdrant (Local / Cloud)</option>
+              <option
+                value="chroma"
+                data-badge="Local / HTTP"
+                data-badge-class="badge-info"
+                data-desc="Embedded local folder or remote Chroma HTTP server."
+                {% if form.store_type == 'chroma' %} selected{% endif %}
+              >Chroma (Local / HTTP)</option>
+              <option
+                value="pgvector"
+                data-badge="PostgreSQL"
+                data-badge-class="badge-info"
+                data-desc="PostgreSQL database with the pgvector extension."
+                {% if form.store_type == 'pgvector' %} selected{% endif %}
+              >pgvector (PostgreSQL)</option>
+              <option
+                value="weaviate"
+                data-badge="Local / Cloud"
+                data-badge-class="badge-info"
+                data-desc="Self-hosted or Weaviate Cloud vector database."
+                {% if form.store_type == 'weaviate' %} selected{% endif %}
+              >Weaviate (Local / Cloud)</option>
+              <option
+                value="milvus"
+                data-badge="Lite / Server"
+                data-badge-class="badge-info"
+                data-desc="Local Milvus Lite .db file or remote Milvus cluster."
+                {% if form.store_type == 'milvus' %} selected{% endif %}
+              >Milvus (Lite / Server)</option>
+              <option
+                value="lancedb"
+                data-badge="Embedded / Cloud"
+                data-badge-class="badge-info"
+                data-desc="Embedded local folder or LanceDB Cloud URI."
+                {% if form.store_type == 'lancedb' %} selected{% endif %}
+              >LanceDB (Embedded / Cloud)</option>
+            </optgroup>
+            {% if form.store_type == 'fake' %}
+              <option
+                value="fake"
+                data-badge="Test Store"
+                data-badge-class="badge-cancelled"
+                data-desc="In-memory vector store used for offline tests."
+                selected
+              >fake (in-memory store)</option>
+            {% endif %}
+          </select>
+        </label>
+      </div>
+
+      <div class="stage-panel" data-stage-group="store" data-stage-value="pinecone"{% if form.store_type != 'pinecone' %} hidden{% endif %}>
+        <div class="form-grid">
+          <label class="field">
+            <span class="field-label">Index Name</span>
+            <input type="text" name="pinecone_index_name" value="{{ form.pinecone_index_name }}" class="input">
+          </label>
+          <label class="field">
+            <span class="field-label">Namespace</span>
+            <input type="text" name="pinecone_namespace" value="{{ form.pinecone_namespace }}" class="input">
+          </label>
+          <label class="field">
+            <span class="field-label">Cloud Provider</span>
+            <select name="pinecone_cloud" class="select">
+              <option value="aws"{% if form.pinecone_cloud == 'aws' %} selected{% endif %}>AWS</option>
+              <option value="gcp"{% if form.pinecone_cloud == 'gcp' %} selected{% endif %}>GCP</option>
+              <option value="azure"{% if form.pinecone_cloud == 'azure' %} selected{% endif %}>Azure</option>
+            </select>
+          </label>
+          <label class="field">
+            <span class="field-label">Cloud Region</span>
+            <input type="text" name="pinecone_region" value="{{ form.pinecone_region }}" placeholder="us-east-1" class="input">
+          </label>
+          <label class="field field-full">
+            <span class="field-label">Pinecone API Key</span>
+            <input
+              type="password"
+              name="pinecone_api_key"
+              value=""
+              placeholder="{% if form.pinecone_has_key %}Stored (leave blank to keep){% else %}Required for Pinecone Cloud{% endif %}"
+              class="input"
+            >
+          </label>
+        </div>
+        <details class="advanced-box">
+          <summary>Advanced host override (optional)</summary>
+          <div class="form-grid">
+            <label class="field field-full">
+              <span class="field-label">Custom Index Host URL</span>
+              <input type="text" name="pinecone_host" value="{{ form.pinecone_host }}" placeholder="Leave blank for automatic serverless host" class="input">
+            </label>
+          </div>
+        </details>
+      </div>
+
+      <div class="stage-panel" data-stage-group="store" data-stage-value="qdrant"{% if form.store_type != 'qdrant' %} hidden{% endif %}>
+        <div class="form-grid">
+          <label class="field">
+            <span class="field-label">Host</span>
+            <input type="text" name="qdrant_host" value="{{ form.qdrant_host }}" class="input">
+          </label>
+          <label class="field">
+            <span class="field-label">gRPC Port</span>
+            <input type="number" min="1" name="qdrant_grpc_port" value="{{ form.qdrant_grpc_port }}" class="input">
+          </label>
+          <label class="field field-full">
+            <span class="field-label">Collection</span>
+            <input type="text" name="qdrant_collection" value="{{ form.qdrant_collection }}" class="input">
+          </label>
+        </div>
+      </div>
+
+      <div class="stage-panel" data-stage-group="store" data-stage-value="chroma"{% if form.store_type != 'chroma' %} hidden{% endif %}>
+        <div class="form-grid">
+          <label class="field">
+            <span class="field-label">Collection</span>
+            <input type="text" name="chroma_collection" value="{{ form.chroma_collection }}" class="input">
+          </label>
+          <label class="field">
+            <span class="field-label">Local Path (optional)</span>
+            <input type="text" name="chroma_path" value="{{ form.chroma_path }}" class="input">
+          </label>
+        </div>
+        <details class="advanced-box">
+          <summary>Remote Chroma HTTP server (optional)</summary>
+          <div class="form-grid">
+            <label class="field">
+              <span class="field-label">HTTP Host</span>
+              <input type="text" name="chroma_host" value="{{ form.chroma_host }}" placeholder="Leave blank for local folder" class="input">
+            </label>
+            <label class="field">
+              <span class="field-label">HTTP Port</span>
+              <input type="number" min="1" name="chroma_port" value="{{ form.chroma_port }}" class="input">
+            </label>
+          </div>
+        </details>
+      </div>
+
+      <div class="stage-panel" data-stage-group="store" data-stage-value="pgvector"{% if form.store_type != 'pgvector' %} hidden{% endif %}>
+        <div class="form-grid">
+          <label class="field field-full">
+            <span class="field-label">Postgres DSN</span>
+            <input
+              type="password"
+              name="pgvector_dsn"
+              value=""
+              placeholder="{% if form.pgvector_has_dsn %}Stored (leave blank to keep){% else %}postgresql://user:pass@host:5432/openrag{% endif %}"
+              class="input"
+            >
+          </label>
+          <label class="field">
+            <span class="field-label">Collection / Table</span>
+            <input type="text" name="pgvector_collection" value="{{ form.pgvector_collection }}" class="input">
+          </label>
+          <label class="field">
+            <span class="field-label">Schema Name</span>
+            <input type="text" name="pgvector_schema_name" value="{{ form.pgvector_schema_name }}" class="input">
+          </label>
+        </div>
+      </div>
+
+      <div class="stage-panel" data-stage-group="store" data-stage-value="weaviate"{% if form.store_type != 'weaviate' %} hidden{% endif %}>
+        <div class="form-grid">
+          <label class="field">
+            <span class="field-label">URL</span>
+            <input type="text" name="weaviate_url" value="{{ form.weaviate_url }}" class="input">
+          </label>
+          <label class="field">
+            <span class="field-label">gRPC Port</span>
+            <input type="number" min="1" name="weaviate_grpc_port" value="{{ form.weaviate_grpc_port }}" class="input">
+          </label>
+          <label class="field">
+            <span class="field-label">Collection</span>
+            <input type="text" name="weaviate_collection" value="{{ form.weaviate_collection }}" class="input">
+          </label>
+          <label class="field">
+            <span class="field-label">API Key (optional)</span>
+            <input
+              type="password"
+              name="weaviate_api_key"
+              value=""
+              placeholder="{% if form.weaviate_has_key %}Stored (leave blank to keep){% else %}Optional for cloud{% endif %}"
+              class="input"
+            >
+          </label>
+        </div>
+      </div>
+
+      <div class="stage-panel" data-stage-group="store" data-stage-value="milvus"{% if form.store_type != 'milvus' %} hidden{% endif %}>
+        <div class="form-grid">
+          <label class="field">
+            <span class="field-label">URI</span>
+            <input type="text" name="milvus_uri" value="{{ form.milvus_uri }}" class="input">
+          </label>
+          <label class="field">
+            <span class="field-label">Collection</span>
+            <input type="text" name="milvus_collection" value="{{ form.milvus_collection }}" class="input">
+          </label>
+          <label class="field field-full">
+            <span class="field-label">Token (optional)</span>
+            <input
+              type="password"
+              name="milvus_token"
+              value=""
+              placeholder="{% if form.milvus_has_token %}Stored (leave blank to keep){% else %}Optional for Zilliz / auth cluster{% endif %}"
+              class="input"
+            >
+          </label>
+        </div>
+      </div>
+
+      <div class="stage-panel" data-stage-group="store" data-stage-value="lancedb"{% if form.store_type != 'lancedb' %} hidden{% endif %}>
+        <div class="form-grid">
+          <label class="field">
+            <span class="field-label">URI</span>
+            <input type="text" name="lancedb_uri" value="{{ form.lancedb_uri }}" class="input">
+          </label>
+          <label class="field">
+            <span class="field-label">Collection</span>
+            <input type="text" name="lancedb_collection" value="{{ form.lancedb_collection }}" class="input">
+          </label>
+          <label class="field">
+            <span class="field-label">Region (optional)</span>
+            <input type="text" name="lancedb_region" value="{{ form.lancedb_region }}" placeholder="Optional for LanceDB Cloud" class="input">
+          </label>
+          <label class="field">
+            <span class="field-label">API Key (optional)</span>
+            <input
+              type="password"
+              name="lancedb_api_key"
+              value=""
+              placeholder="{% if form.lancedb_has_key %}Stored (leave blank to keep){% else %}Optional for LanceDB Cloud{% endif %}"
+              class="input"
+            >
+          </label>
+        </div>
+      </div>
+    </div>
+
+    {# ── 5. State & Upload Limits ──────────────────────────────────────── #}
+    <div class="card">
+      <div class="section-head">
+        <div>
+          <h2 class="card-title">State &amp; Upload Limits</h2>
+          <p class="section-desc">Tracks which documents and chunks are already indexed so unchanged files are skipped.</p>
+        </div>
+      </div>
+      <div class="form-grid">
+        <label class="field">
+          <span class="field-label">State SQLite Path</span>
+          <input type="text" name="state_path" value="{{ form.state_path }}" class="input">
+        </label>
+        <label class="field">
+          <span class="field-label">Max Upload Size (MiB)</span>
+          <input type="number" min="1" name="max_upload_mib" value="{{ form.max_upload_mib }}" class="input">
+        </label>
+      </div>
+    </div>
+
+    <div class="save-bar">
+      <span class="muted" style="font-size: 12px;">Changes are validated before taking effect in memory.</span>
+      <button type="submit" class="btn btn-primary"{% if has_active_jobs %} disabled{% endif %}>
+        Save Settings
+      </button>
+    </div>
+  </form>
+</div>

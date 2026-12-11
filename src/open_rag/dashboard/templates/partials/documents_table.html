@@ -1,0 +1,72 @@
+<div id="documents-table">
+  <div class="card">
+    {% if documents %}
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Path</th>
+              <th>Doc ID</th>
+              <th>Status</th>
+              <th>Chunks</th>
+              <th>Pipeline Versions</th>
+              <th>Updated</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for doc in documents %}
+              <tr>
+                <td class="mono">{{ doc.path }}</td>
+                <td class="mono muted" title="{{ doc.doc_id }}">{{ doc.doc_id[:12] }}</td>
+                <td><span class="badge badge-{{ doc.status }}">{{ doc.status }}</span></td>
+                <td>{{ doc.chunk_count }}</td>
+                <td class="muted">
+                  {{ doc.parser_version }} · {{ doc.chunker_version }} · {{ doc.embed_model }} ({{ doc.embed_dims }}d)
+                </td>
+                <td class="muted">{{ doc.updated_at }}</td>
+                <td><a href="/documents/{{ doc.doc_id }}" class="btn btn-sm">Inspect Chunks</a></td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+
+      <div class="pagination">
+        <span class="muted">
+          Showing {{ start_idx }}&ndash;{{ end_idx }} of {{ total_docs }} document(s) (page {{ page }} of {{ total_pages }})
+        </span>
+        <div class="actions-row">
+          {% if prev_url %}
+            <a
+              href="{{ prev_url }}"
+              class="btn btn-sm"
+              hx-get="{{ prev_url }}"
+              hx-target="#documents-table"
+              hx-swap="outerHTML"
+              hx-push-url="true"
+            >Previous</a>
+          {% endif %}
+          {% if next_url %}
+            <a
+              href="{{ next_url }}"
+              class="btn btn-sm"
+              hx-get="{{ next_url }}"
+              hx-target="#documents-table"
+              hx-swap="outerHTML"
+              hx-push-url="true"
+            >Next</a>
+          {% endif %}
+        </div>
+      </div>
+    {% else %}
+      <div class="empty-state">
+        {% if q or status_filter %}
+          No documents match the current filter.
+        {% else %}
+          No documents indexed yet. Upload files or run an ingest job.
+        {% endif %}
+      </div>
+    {% endif %}
+  </div>
+</div>

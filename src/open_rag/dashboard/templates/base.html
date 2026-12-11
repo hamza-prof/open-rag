@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}OpenRAG Dashboard{% endblock %}</title>
+  <link rel="stylesheet" href="/static/dashboard.css?v={{ asset_version }}">
+  <script src="/static/htmx.min.js?v=2.0.4" defer></script>
+  <script src="/static/dashboard.js?v={{ asset_version }}" defer></script>
+</head>
+<body>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-row">
+          <span class="brand-dot" aria-hidden="true"></span>
+          <span class="brand-title">OpenRAG</span>
+        </div>
+        <span class="brand-tag">Local</span>
+      </div>
+      <nav class="nav" hx-boost="true">
+        <div class="nav-section">Workspace</div>
+        <a href="/" class="nav-link{% if active_nav == 'overview' %} active{% endif %}">Overview</a>
+        <a href="/jobs" class="nav-link{% if active_nav == 'jobs' %} active{% endif %}">Jobs</a>
+        <a href="/upload" class="nav-link{% if active_nav == 'upload' %} active{% endif %}">Upload</a>
+        <a href="/documents" class="nav-link{% if active_nav == 'documents' %} active{% endif %}">Documents</a>
+        <div class="nav-section">System</div>
+        <a href="/settings" class="nav-link{% if active_nav == 'settings' %} active{% endif %}">Settings</a>
+        <a href="/config" class="nav-link{% if active_nav == 'config' %} active{% endif %}">Config (YAML)</a>
+        <a href="/plugins" class="nav-link{% if active_nav == 'plugins' %} active{% endif %}">Plugins</a>
+        <a href="/logs" class="nav-link{% if active_nav == 'logs' %} active{% endif %}">Logs</a>
+        <hr class="nav-divider">
+        <a href="/docs" class="nav-link" hx-boost="false">API Docs</a>
+      </nav>
+      <div class="sidebar-footer">
+        <button type="button" id="theme-toggle" class="btn btn-sm">Dark theme</button>
+        <div class="version-text">Version {{ app_version }}</div>
+      </div>
+    </aside>
+    <main class="main" id="main-content">
+      {% block content %}{% endblock %}
+    </main>
+  </div>
+</body>
+</html>

@@ -1,0 +1,72 @@
+<div
+  id="job-detail-body"
+  {% if job.state in ('queued', 'running') %}
+  hx-get="/jobs/{{ job.id }}"
+  hx-trigger="every 2s"
+  hx-swap="outerHTML"
+  {% endif %}
+>
+  {% if error_message %}
+    <div class="alert alert-error">{{ error_message }}</div>
+  {% endif %}
+
+  <div class="card">
+    <div class="page-header" style="margin-bottom: 12px;">
+      <div class="actions-row">
+        <span class="badge badge-{{ job.state }}">{{ job.state }}</span>
+        <span class="muted">
+          Started: {{ job.started.strftime('%Y-%m-%d %H:%M:%S UTC') if job.started else 'Queued' }}
+        </span>
+        {% if job.finished %}
+          <span class="muted">
+            Finished: {{ job.finished.strftime('%Y-%m-%d %H:%M:%S UTC') }}
+          </span>
+        {% endif %}
+      </div>
+      {% if job.state in ('queued', 'running') %}
+        <form
+          action="/jobs/{{ job.id }}/cancel"
+          method="post"
+          hx-post="/jobs/{{ job.id }}/cancel"
+          hx-target="#job-detail-body"
+          hx-swap="outerHTML"
+        >
+          <button type="submit" class="btn btn-sm btn-danger">Cancel Job</button>
+        </form>
+      {% endif %}
+    </div>
+
+    {% if job.error %}
+      <div class="alert alert-error">{{ job.error }}</div>
+    {% endif %}
+
+    {% if job.report %}
+      <div class="kv-grid">
+        <div class="kv-item"><div class="kv-key">Added</div><div class="kv-val">{{ job.report.added }}</div></div>
+        <div class="kv-item"><div class="kv-key">Modified</div><div class="kv-val">{{ job.report.modified }}</div></div>
+        <div class="kv-item"><div class="kv-key">Unchanged</div><div class="kv-val">{{ job.report.unchanged }}</div></div>
+        <div class="kv-item"><div class="kv-key">Moved</div><div class="kv-val">{{ job.report.moved }}</div></div>
+        <div class="kv-item"><div class="kv-key">Deleted</div><div class="kv-val">{{ job.report.deleted }}</div></div>
+        <div class="kv-item"><div class="kv-key">Embedded</div><div class="kv-val">{{ job.report.embedded }}</div></div>
+        <div class="kv-item"><div class="kv-key">Upserted</div><div class="kv-val">{{ job.report.upserted }}</div></div>
+        <div class="kv-item"><div class="kv-key">Removed Vectors</div><div class="kv-val">{{ job.report.removed_vectors }}</div></div>
+        <div class="kv-item"><div class="kv-key">Orphans Deleted</div><div class="kv-val">{{ job.report.orphans_deleted }}</div></div>
+        <div class="kv-item"><div class="kv-key">Backfilled</div><div class="kv-val">{{ job.report.backfilled }}</div></div>
+        <div class="kv-item"><div class="kv-key">Stale Repaired</div><div class="kv-val">{{ job.report.stale_repaired }}</div></div>
+      </div>
+
+      {% if job.report.errors %}
+        <div style="margin-top: 14px;">
+          <h3 class="card-title">Document Errors ({{ job.report.errors | length }})</h3>
+          <div class="alert alert-error">
+            {% for err in job.report.errors %}
+              <div class="mono">{{ err }}</div>
+            {% endfor %}
+          </div>
+        </div>
+      {% endif %}
+    {% else %}
+      <p class="muted" style="margin: 0;">Waiting for run report...</p>
+    {% endif %}
+  </div>
+</div>

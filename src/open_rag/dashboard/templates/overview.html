@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}Overview — OpenRAG{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Overview</h1>
+    <p class="page-subtitle">Pipeline health, indexed corpus summary, and recent ingestion runs.</p>
+  </div>
+  <div class="actions-row">
+    <form action="/jobs" method="post" hx-boost="false">
+      <button type="submit" class="btn btn-primary">Run Ingest</button>
+    </form>
+    <a href="/upload" class="btn">Upload Files</a>
+  </div>
+</div>
+{% include "partials/overview_body.html" %}
+{% endblock %}

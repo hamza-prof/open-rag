@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block title %}Plugins — OpenRAG{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Registered Plugins</h1>
+    <p class="page-subtitle">All plugins discovered from built-in modules and Python entry points.</p>
+  </div>
+</div>
+
+{% for group in plugin_groups %}
+  <div class="card">
+    <h2 class="card-title" style="text-transform: capitalize;">{{ group.kind }} ({{ group.items | length }})</h2>
+    {% if group.items %}
+      <div class="plugin-grid">
+        {% for item in group.items %}
+          <div class="plugin-card">
+            <div class="plugin-header">
+              <strong class="mono">{{ item.name }}</strong>
+              {% if item.active %}
+                <span class="badge badge-active">Active</span>
+              {% endif %}
+            </div>
+            {% if item.description %}
+              <p class="muted" style="margin: 0 0 8px; font-size: 12px;">{{ item.description }}</p>
+            {% endif %}
+            <div class="muted" style="font-size: 12px;">
+              Fields:
+              {% if item.fields %}
+                <span class="mono">{{ item.fields | join(', ') }}</span>
+              {% else %}
+                <span>none</span>
+              {% endif %}
+            </div>
+          </div>
+        {% endfor %}
+      </div>
+    {% else %}
+      <div class="empty-state">No plugins registered for {{ group.kind }}.</div>
+    {% endif %}
+  </div>
+{% endfor %}
+{% endblock %}

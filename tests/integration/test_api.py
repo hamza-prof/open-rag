@@ -539,9 +539,10 @@ async def test_api_config_put_hot_reload_and_guards(tmp_path: Path) -> None:
         assert (await client.put("/api/v1/config", json=bad_schema)).status_code == 422
         assert (await client.get("/api/v1/config")).json()["pipeline"]["chunker"]["type"] == "fixed"
 
-        # 3. Unregistered / deferred plugin -> 400, active settings untouched
+        # 3. Unregistered plugin -> 400, active settings untouched
+        app.state.runtime.registry._specs.pop(("chunker", "section"), None)
         bad_plugin = json.loads(json.dumps(updated))
-        bad_plugin["pipeline"]["chunker"] = {"type": "semantic", "embed_model": "nomic-embed-text"}
+        bad_plugin["pipeline"]["chunker"] = {"type": "section", "max_chunk_size": 512}
         assert (await client.put("/api/v1/config", json=bad_plugin)).status_code == 400
         assert (await client.get("/api/v1/config")).json()["pipeline"]["chunker"]["type"] == "fixed"
 
@@ -653,3 +654,29 @@ async def test_api_nonblocking_parse_health_responds(tmp_path: Path) -> None:
         assert elapsed < 0.1
         done = await _wait_job(client, j_id)
         assert done["state"] == "succeeded"
+
+
+async def test_api_metrics_endpoint_exposes_low_cardinality_prometheus(tmp_path: Path) -> None:
+    """M14: GET /metrics returns Prometheus text with low-cardinality run/doc/stage counters."""
+    settings, _ = _make_settings(tmp_path)
+    (tmp_path / "docs" / "m14.md").write_text(
+        "# Metrics\n\nObservable pipeline.\n", encoding="utf-8"
+    )
+    app = create_app(settings=settings, registry=_make_registry())
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client,
+    ):
+        j_id = (await client.post("/api/v1/jobs")).json()["id"]
+        done = await _wait_job(client, j_id)
+        assert done["state"] == "succeeded"
+
+        resp = await client.get("/metrics")
+        assert resp.status_code == 200
+        assert "text/plain" in resp.headers["content-type"]
+        body = resp.text
+        assert "openrag_runs_total 1" in body
+        assert 'openrag_docs_total{status="added"} 1' in body
+        assert 'openrag_stage_duration_seconds_count{stage="embed",status="ok"}' in body
+        assert j_id not in body
+        assert "m14.md" not in body
