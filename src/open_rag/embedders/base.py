@@ -14,15 +14,47 @@ for itself with nine shared methods; embedders share one). SDK imports stay in t
 
 from __future__ import annotations
 
+import os
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 from typing import Protocol, runtime_checkable
+
+from pydantic import SecretStr
 
 from open_rag.core import Vector, ids
 from open_rag.embedders._errors import EmbeddingDimensionError
 
-__all__ = ["EmbeddingCache", "_embed", "_truncate_openai"]
+__all__ = ["EmbeddingCache", "_embed", "_truncate_openai", "resolve_api_key"]
 
 _OPENAI_MAX_INPUT_TOKENS = 8191
+
+
+def resolve_api_key(
+    explicit: SecretStr | None,
+    env_var: str,
+    dotenv_path: Path | None = None,
+) -> str | None:
+    """Resolve an API key from explicit config, environment variables, or a local ``.env`` file."""
+    if explicit is not None:
+        return explicit.get_secret_value()
+    env_val = os.environ.get(env_var)
+    if env_val:
+        return env_val
+    path = dotenv_path if dotenv_path is not None else Path(".env")
+    if not path.is_file():
+        return None
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        if key.strip() != env_var:
+            continue
+        cleaned = val.strip()
+        if len(cleaned) >= 2 and cleaned[0] == cleaned[-1] and cleaned[0] in ('"', "'"):
+            cleaned = cleaned[1:-1]
+        return cleaned or None
+    return None
 
 
 @runtime_checkable

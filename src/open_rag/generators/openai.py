@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import os
 from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
 from tenacity import AsyncRetrying, retry_if_exception, stop_after_attempt
 
 from open_rag.config.models import OpenAIGeneratorConfig, OpenRouterGeneratorConfig
+from open_rag.embedders.base import resolve_api_key
 from open_rag.embedders.openai import _is_retryable, _WaitRetryAfter
 from open_rag.interfaces.generator import ChatMessage, Generator
 from open_rag.registry.registry import register
@@ -125,7 +125,7 @@ class OpenAIGenerator(_OpenAICompatGenerator):
         *,
         client: openai.AsyncOpenAI | None = None,
     ) -> None:
-        api_key = cfg.api_key.get_secret_value() if cfg.api_key is not None else None
+        api_key = resolve_api_key(cfg.api_key, "OPENAI_API_KEY")
         super().__init__(
             provider="openai",
             model=cfg.model,
@@ -149,11 +149,7 @@ class OpenRouterGenerator(_OpenAICompatGenerator):
         *,
         client: openai.AsyncOpenAI | None = None,
     ) -> None:
-        api_key = (
-            cfg.api_key.get_secret_value()
-            if cfg.api_key is not None
-            else os.environ.get("OPENROUTER_API_KEY")
-        )
+        api_key = resolve_api_key(cfg.api_key, "OPENROUTER_API_KEY")
         headers: dict[str, str] = {"X-Title": cfg.app_name}
         if cfg.site_url:
             headers["HTTP-Referer"] = cfg.site_url

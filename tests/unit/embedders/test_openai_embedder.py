@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -141,9 +142,12 @@ async def test_corrupted_cache_entry_dim_validated() -> None:
         await _embedder(calls, cache=cache).embed(["alpha"])
 
 
-async def test_api_key_missing_raises_openai_error(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_api_key_missing_raises_openai_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import openai
 
+    monkeypatch.chdir(tmp_path)  # isolate from any developer .env in repo root
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     embedder = OpenAIEmbedder(OpenAIEmbedderConfig())  # no injected client → self-builds
     with pytest.raises(openai.OpenAIError):

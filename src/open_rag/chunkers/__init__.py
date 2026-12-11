@@ -1,1 +1,1 @@
-"""Chunker plugins: recursive, fixed, section."""
+"""Chunker plugins: recursive, fixed, section, semantic."""

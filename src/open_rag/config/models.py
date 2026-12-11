@@ -52,6 +52,7 @@ __all__ = [
     # embedder
     "OllamaEmbedderConfig",
     "OpenAIEmbedderConfig",
+    "OpenRouterEmbedderConfig",
     "FakeEmbedderConfig",
     "EmbedderConfig",
     # store
@@ -248,17 +249,24 @@ class SectionChunkerConfig(_ChunkerSizeValidation):
     max_chunk_size: int = 1024
 
 
-class SemanticChunkerConfig(BaseModel):
-    """Config for the (deferred) semantic chunker. The *implementation* is non-deterministic and
-    gated to Phase 1+/3, but the config data model lives here so ``type: semantic`` is a valid,
-    parseable discriminator. The registry fail-fasts with "not registered" until the impl lands."""
+class SemanticChunkerConfig(_ChunkerSizeValidation):
+    """Embedding-based semantic chunker that splits when adjacent sentence similarity drops."""
 
     type: Literal["semantic"] = "semantic"
-    embed_model: str
+    embed_model: str = "nvidia/nemotron-3.5-embed-1b:free"
+    provider: Literal["openrouter", "ollama", "openai"] = "openrouter"
     max_chunk_size: int = 1024
     similarity_threshold: float = 0.5
     tokenizer: str = "cl100k_base"
+    base_url: str | None = None
+    api_key: SecretStr | None = None
     strategy_version: str = "semantic:0.1"
+
+    @model_validator(mode="after")
+    def _check_threshold(self) -> Self:
+        if not (0.0 <= self.similarity_threshold <= 1.0):
+            raise ValueError("similarity_threshold must be between 0.0 and 1.0")
+        return self
 
 
 class FakeChunkerConfig(BaseModel):
@@ -303,6 +311,19 @@ class OpenAIEmbedderConfig(BaseModel):
     max_inputs_per_request: int = 512
 
 
+class OpenRouterEmbedderConfig(BaseModel):
+    """OpenAI-compatible embedder targeting OpenRouter (defaults to nemotron-3.5-embed-1b:free)."""
+
+    type: Literal["openrouter"] = "openrouter"
+    model: str = "nvidia/nemotron-3.5-embed-1b:free"
+    dim: int = 2048
+    api_key: SecretStr | None = None
+    base_url: str = "https://openrouter.ai/api/v1"
+    site_url: str | None = None
+    app_name: str = "OpenRAG"
+    max_inputs_per_request: int = 512
+
+
 class FakeEmbedderConfig(BaseModel):
     type: Literal["fake"] = "fake"
     dim: int = 8
@@ -310,7 +331,7 @@ class FakeEmbedderConfig(BaseModel):
 
 
 EmbedderConfig = Annotated[
-    OllamaEmbedderConfig | OpenAIEmbedderConfig | FakeEmbedderConfig,
+    OllamaEmbedderConfig | OpenAIEmbedderConfig | OpenRouterEmbedderConfig | FakeEmbedderConfig,
     Field(discriminator="type"),
 ]
 

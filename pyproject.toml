@@ -9,9 +9,32 @@ description = "OpenRAG — a production-grade, open-source RAG ingestion framewo
 readme = "README.md"
 requires-python = ">=3.11"
 license = { file = "LICENSE" }
-authors = [{ name = "OpenRAG" }]
+authors = [{ name = "Muhammad Hamza" }]
+keywords = [
+  "rag",
+  "retrieval-augmented-generation",
+  "ingestion",
+  "vector-database",
+  "qdrant",
+  "embeddings",
+  "chunking",
+  "evaluation",
+  "fastapi",
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+  "Typing :: Typed",
+]
 dependencies = [
   "fastapi",
+  "jinja2",
   "python-multipart",
   "uvicorn[standard]",
   "pydantic>=2.5",
@@ -46,7 +69,7 @@ parsers = [
 chroma = ["chromadb>=0.5"]
 pgvector = ["psycopg[binary,pool]>=3.1", "pgvector>=0.3"]
 weaviate = ["weaviate-client>=4.0"]
-milvus = ["pymilvus>=2.4"]
+milvus = ["pymilvus[milvus_lite]>=2.4"]
 lancedb = ["lancedb>=0.15", "pyarrow>=15"]
 pinecone = ["pinecone>=5.0"]
 stores = [
@@ -54,7 +77,7 @@ stores = [
   "psycopg[binary,pool]>=3.1",
   "pgvector>=0.3",
   "weaviate-client>=4.0",
-  "pymilvus>=2.4",
+  "pymilvus[milvus_lite]>=2.4",
   "lancedb>=0.15",
   "pyarrow>=15",
   "pinecone>=5.0",
@@ -72,6 +95,12 @@ dev = [
 # Built-in plugins self-register via @register; external packages use these groups.
 # Targets do not exist until later milestones — entry points are metadata strings,
 # not imported at install time, so this is safe for M1.
+[project.urls]
+Homepage = "https://github.com/hamza-prof/open-rag"
+Repository = "https://github.com/hamza-prof/open-rag"
+Issues = "https://github.com/hamza-prof/open-rag/issues"
+Changelog = "https://github.com/hamza-prof/open-rag/blob/main/CHANGELOG.md"
+
 [project.scripts]
 openrag = "open_rag.cli:main"
 
@@ -94,10 +123,12 @@ default = "open_rag.metadata.default:DefaultMetadataExtractor"
 recursive = "open_rag.chunkers.recursive:RecursiveChunker"
 fixed = "open_rag.chunkers.fixed:FixedChunker"
 section = "open_rag.chunkers.section:SectionChunker"
+semantic = "open_rag.chunkers.semantic:SemanticChunker"
 
 [project.entry-points."openrag.embedders"]
 ollama = "open_rag.embedders.ollama:OllamaEmbedder"
 openai = "open_rag.embedders.openai:OpenAIEmbedder"
+openrouter = "open_rag.embedders.openai:OpenRouterEmbedder"
 
 [project.entry-points."openrag.stores"]
 qdrant = "open_rag.stores.qdrant:QdrantVectorStore"
@@ -170,4 +201,7 @@ markers = [
   "contract: per-interface plugin contract suites (every provider must pass)",
   "slow: long-running tests (skipped in fast CI)",
   "ollama: tests requiring a running local Ollama server",
+  "openai: opt-in live tests hitting OpenAI API (requires OPENAI_API_KEY)",
+  "openrouter: opt-in live tests hitting OpenRouter API (requires OPENROUTER_API_KEY)",
+  "live_stores: opt-in live integration tests against real vector store backends",
 ]

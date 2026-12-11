@@ -38,7 +38,7 @@ _VALID_TYPES: dict[str, list[str]] = {
     "parser": ["auto", "markdown", "pdf", "html", "docx", "txt", "fake"],
     "metadata": ["default", "fake"],
     "chunker": ["recursive", "fixed", "section", "semantic", "fake"],
-    "embedder": ["ollama", "openai", "fake"],
+    "embedder": ["ollama", "openai", "openrouter", "fake"],
     "store": ["qdrant", "chroma", "pgvector", "weaviate", "milvus", "lancedb", "pinecone", "fake"],
 }
 
