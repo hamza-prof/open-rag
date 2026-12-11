@@ -35,7 +35,7 @@
 - [FastAPI & SSE API Reference](#fastapi--sse-api-reference)
 - [Retrieval Evaluation Benchmark](#retrieval-evaluation-benchmark)
 - [Observability & Security](#observability--security)
-- [Roadmap & Contributing](#roadmap--contributing)
+- [Contributing](#contributing)
 
 ---
 
@@ -518,12 +518,6 @@ Use `assert_eval_passes()` in your pytest suite to fail CI automatically if chun
 
 ---
 
-## Roadmap & Contributing
-
-1. **Phase 1 — Production Ingestion Platform:** Complete (`v0.1.0`)
-2. **Phase 2 — Evaluation Framework:** Phase 2A (Retrieval & Chunking Eval) complete; Phase 2B (Generation Eval + Retrieval Playground) next
-3. **Phase 3 — Agentic Ingestion:** Adaptive corpus routing and automated pipeline optimization
-4. **Phase 4 — Enterprise Features:** Auth/RBAC, multi-tenancy, distributed job workers
-5. **Phase 5 — Complete Agentic RAG Platform**
+## Contributing
 
 Contributions and new plugin PRs are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) and our [Code of Conduct](CODE_OF_CONDUCT.md) for dev setup, quality gates, and plugin contract tests. Released under the [MIT License](LICENSE).
