@@ -1,0 +1,35 @@
+name: Bug report
+description: Report a reproducible bug in OpenRAG
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the unexpected behavior clearly.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: Minimal command, config.yaml snippet (with secrets redacted), or test case.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      placeholder: |
+        - OS: (e.g. Ubuntu 22.04 / macOS 15 / Windows WSL2)
+        - Python version: (e.g. 3.11.15)
+        - OpenRAG version / commit:
+        - Embedder & Vector Store plugins used:
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs / traceback
+      render: shell
