@@ -16,6 +16,7 @@ dry-run query ranking, model@dim parsing.
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import io
 import math
 import os
@@ -105,15 +106,25 @@ def _reset() -> None:
     _ENSURED.clear()
 
 
+_HAS_HTML = (
+    importlib.util.find_spec("trafilatura") is not None
+    and importlib.util.find_spec("bs4") is not None
+)
+_GAMMA_NAME = "gamma.html" if _HAS_HTML else "gamma.markdown"
+
+
 @pytest.fixture
 def docs(tmp_path: Path) -> Path:
     d = tmp_path / "docs"
     d.mkdir()
     (d / "alpha.md").write_text("# Alpha\n\nalpha alpha content.\n\nMore alpha text.\n")
     (d / "beta.txt").write_text("beta beta plain text file.\n")
-    (d / "gamma.html").write_text(
-        "<html><body><h1>Gamma</h1><p>gamma gamma page body.</p></body></html>"
-    )
+    if _HAS_HTML:
+        (d / _GAMMA_NAME).write_text(
+            "<html><body><h1>Gamma</h1><p>gamma gamma page body.</p></body></html>"
+        )
+    else:
+        (d / _GAMMA_NAME).write_text("# Gamma\n\ngamma gamma page body.\n")
     return d
 
 
@@ -160,7 +171,7 @@ def test_ingest_indexes_mixed_file_types(config: Path, tmp_path: Path, capsys) -
     assert "added 3" in out
     with SQLiteStateStore(_state_path(tmp_path)) as state:
         paths = sorted(Path(state.get(d).path).name for d in state.all_doc_ids())  # type: ignore[union-attr]
-    assert paths == ["alpha.md", "beta.txt", "gamma.html"]
+    assert paths == ["alpha.md", "beta.txt", _GAMMA_NAME]
     assert _SERVER  # vectors written
 
 
@@ -549,7 +560,7 @@ def test_dry_run_query_ranks_the_matching_document_first(config: Path, capsys) -
     assert _run(argv) == 0
     out = capsys.readouterr().out
     hits = [line for line in out.splitlines() if line.strip().startswith("1.")]
-    assert hits and "gamma.html" in hits[0]
+    assert hits and _GAMMA_NAME in hits[0]
 
 
 def test_dry_run_query_embeds_but_writes_nothing(config: Path, tmp_path: Path) -> None:
