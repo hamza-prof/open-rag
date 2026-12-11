@@ -39,10 +39,14 @@ data/
 .claude/
 graphify-out/
 
-# Docs stay local-only — never commit/push docs/ or any .md except README.md
+# Internal working docs stay local-only — whitelist public OSS markdown files explicitly
 docs/
 *.md
 !README.md
+!CONTRIBUTING.md
+!SECURITY.md
+!CODE_OF_CONDUCT.md
+!CHANGELOG.md
 
 # OpenRAG incremental-indexing state database (config: state.path)
 .openrag/

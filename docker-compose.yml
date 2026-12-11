@@ -2,8 +2,8 @@ services:
   qdrant:
     image: qdrant/qdrant:v1.16.2
     ports:
-      - "6333:6333"  # REST
-      - "6334:6334"  # gRPC
+      - "127.0.0.1:6333:6333"  # REST
+      - "127.0.0.1:6334:6334"  # gRPC
     volumes:
       - qdrant_data:/qdrant/storage
     healthcheck:
@@ -12,22 +12,39 @@ services:
       timeout: 3s
       retries: 10
 
-  # App service is not started in M1 (open_rag.api.main arrives at M11).
-  # Brought up from M11 onward.
   app:
-    build: .
+    build:
+      context: .
+      args:
+        EXTRAS: ${OPENRAG_DOCKER_EXTRAS:-}
     ports:
-      - "8000:8000"
+      - "127.0.0.1:${OPENRAG_PORT:-8000}:8000"  # Localhost-only by default (no built-in auth in v0.1.0)
     env_file:
-      - .env
+      - path: .env
+        required: false
+    environment:
+      OPENRAG_PIPELINE__SOURCE__PATH: /data
+      OPENRAG_PIPELINE__STORE__HOST: qdrant
+      OPENRAG_STATE__PATH: /var/lib/openrag/state.db
+      LOGFIRE_SEND_TO_LOGFIRE: ${LOGFIRE_SEND_TO_LOGFIRE:-false}
+      # If switching embedder to local Ollama on the host, uncomment in .env or here:
+      # OPENRAG_PIPELINE__EMBEDDER__HOST: http://host.docker.internal:11434
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - ./data:/data
       - ./config.yaml:/app/config.yaml:ro
+      - openrag_state:/var/lib/openrag
     depends_on:
       qdrant:
         condition: service_healthy
-    profiles:
-      - app
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      start_period: 10s
+      retries: 5
 
 volumes:
   qdrant_data: {}
+  openrag_state: {}

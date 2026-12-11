@@ -6,19 +6,81 @@ on:
   pull_request:
 
 jobs:
-  lint-type-test:
+  lint-type:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Install (dev only — parsers extra added at M5)
+      - name: Install dev dependencies
         run: pip install -e ".[dev]"
-      - run: ruff check .
-      - run: ruff format --check .
-      - run: mypy src/open_rag
-      - name: Tests (offline Logfire)
-        run: pytest -q
+      - name: Ruff lint
+        run: ruff check .
+      - name: Ruff format check
+        run: ruff format --check .
+      - name: Mypy strict type check
+        run: mypy src/open_rag
+
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install dev dependencies
+        run: pip install -e ".[dev]"
+      - name: Offline test suite
+        run: pytest -q -m "not ollama and not openai and not openrouter and not live_stores"
         env:
           LOGFIRE_SEND_TO_LOGFIRE: "false"
+
+  wheel-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Build non-editable wheel
+        run: pip wheel --no-deps -w dist .
+      - name: Clean-room wheel install and smoke check
+        env:
+          LOGFIRE_SEND_TO_LOGFIRE: "false"
+        run: |
+          python -m venv /tmp/openrag-smoke
+          /tmp/openrag-smoke/bin/pip install dist/open_rag-*.whl
+          cd /tmp
+          /tmp/openrag-smoke/bin/openrag --help
+          /tmp/openrag-smoke/bin/python - <<'PY'
+          from pathlib import Path
+          import tempfile
+          from fastapi.testclient import TestClient
+          from open_rag.api.main import create_app
+          from open_rag.config.settings import load_settings
+
+          with tempfile.TemporaryDirectory() as td:
+              cfg = Path(td) / "config.yaml"
+              cfg.write_text(
+                  "pipeline:\n"
+                  f"  source: {{type: local, path: '{td}'}}\n"
+                  "  parser: {type: auto}\n"
+                  "  chunker: {type: recursive}\n"
+                  "  embedder: {type: ollama}\n"
+                  "  store: {type: qdrant, host: localhost, collection: openrag}\n"
+                  f"state:\n  path: '{td}/state.db'\n",
+                  encoding="utf-8",
+              )
+              app = create_app(settings=load_settings(cfg))
+              with TestClient(app) as client:
+                  assert client.get("/health").status_code == 200
+                  assert client.get("/metrics").status_code == 200
+                  assert client.get("/").status_code == 200
+                  assert client.get("/static/htmx.min.js").status_code == 200
+          print("wheel smoke check passed")
+          PY

@@ -1,24 +1,28 @@
-# OpenRAG pipeline config (baseline; env vars override per environment).
+# OpenRAG pipeline config (baseline; environment variables in .env / shell override YAML).
 pipeline:
   source:
     type: local
     path: ./data
   parser:
-    type: auto          # pick the parser per file: .md .pdf .html .docx .txt
+    type: auto          # routes per file extension: .md .pdf .html .docx .txt
   chunker:
-    type: recursive
+    type: recursive     # recursive | fixed | section | semantic
     chunk_size: 1024
     overlap: 128
   embedder:
-    type: ollama
-    host: http://localhost:11434
-    model: nomic-embed-text
+    type: openai        # openai (default) | openrouter | ollama
+    model: text-embedding-3-small
+    dim: 1536
   store:
-    type: qdrant
+    type: qdrant        # qdrant | chroma | lancedb | milvus | pgvector | weaviate | pinecone
     host: localhost
     grpc_port: 6334
     collection: openrag
 
-# Incremental-indexing state (manifest, chunk index, locks). Keep it with the index it describes.
+# Incremental-indexing state (manifest, chunk index, locks, embedding cache).
 state:
   path: .openrag/state.db
+
+# HTTP API upload limits.
+api:
+  max_upload_bytes: 104857600   # 100 MiB
