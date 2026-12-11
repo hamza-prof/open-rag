@@ -113,3 +113,57 @@ def test_recorder_ignores_other_events(capfire) -> None:  # type: ignore[no-unty
     rec(DocDeleted("/x", 0))
     rec(JanitorFinished(1, 0, 0))
     assert not [s for s in _spans(capfire) if s["name"] in {"stage.end", "doc.failed"}]
+
+
+# ---------------------------------------------------------------------------
+# M14 — Runtime config & Prometheus exposition (edges 11.1 / 11.2)
+# ---------------------------------------------------------------------------
+
+
+def test_configure_runtime_defaults_offline_without_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    import logfire
+
+    from open_rag.observability.logfire import configure_runtime
+
+    monkeypatch.delenv("LOGFIRE_SEND_TO_LOGFIRE", raising=False)
+    monkeypatch.delenv("LOGFIRE_TOKEN", raising=False)
+    calls: list[dict[str, object]] = []
+    monkeypatch.setattr(logfire, "configure", lambda **kw: calls.append(kw))
+    assert configure_runtime() is False
+    assert calls == [{"send_to_logfire": False, "console": False}]
+
+
+def test_configure_runtime_respects_env_and_pydantic_flag(monkeypatch: pytest.MonkeyPatch) -> None:
+    import logfire
+
+    import open_rag.observability.logfire as obs
+
+    monkeypatch.setenv("LOGFIRE_SEND_TO_LOGFIRE", "false")
+    monkeypatch.setattr(obs, "_PYDANTIC_INSTRUMENTED", False)
+    calls: list[dict[str, object]] = []
+    pyd_calls: list[bool] = []
+    monkeypatch.setattr(logfire, "configure", lambda **kw: calls.append(kw))
+    monkeypatch.setattr(logfire, "instrument_pydantic", lambda: pyd_calls.append(True))
+
+    assert obs.configure_runtime(instrument_pydantic=True) is False
+    assert obs.configure_runtime(instrument_pydantic=True) is False  # idempotent
+    assert len(pyd_calls) == 1
+    assert calls[-1] == {"send_to_logfire": False, "console": False}
+
+
+def test_recorder_render_prometheus_is_low_cardinality() -> None:
+    from open_rag.observability.logfire import LogfireRecorder
+
+    rec = LogfireRecorder()
+    for e in _recorder_events():
+        rec(e)  # type: ignore[arg-type]
+
+    prom = rec.render_prometheus()
+    assert "openrag_runs_total 1" in prom
+    assert 'openrag_docs_total{status="added"} 1' in prom
+    assert 'openrag_docs_total{status="error"} 1' in prom
+    assert 'openrag_stage_duration_seconds_count{stage="embed",status="ok"} 1' in prom
+    assert 'openrag_stage_duration_seconds_sum{stage="embed",status="ok"} 0.250000' in prom
+    # High-cardinality identifiers must never appear in metric output (edge 11.2).
+    assert "r1" not in prom
+    assert "/d/a.md" not in prom
