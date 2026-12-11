@@ -1,0 +1,37 @@
+{
+  "corpus_docs": 1000,
+  "cold_ingest": {
+    "wall_s": 3.269,
+    "added": 1000,
+    "embedded_chunks": 1195,
+    "upserted_vectors": 1195,
+    "docs_per_sec": 305.9
+  },
+  "noop_rerun": {
+    "wall_s": 0.143,
+    "unchanged": 1000,
+    "embedded_chunks": 0,
+    "vector_writes": 0,
+    "speedup_vs_cold": 22.9
+  },
+  "incremental_update": {
+    "edited_docs": 10,
+    "moved_docs": 50,
+    "deleted_docs": 10,
+    "wall_s": 0.184,
+    "reported_modified": 10,
+    "reported_moved": 50,
+    "reported_deleted": 10,
+    "reported_unchanged": 930,
+    "embedded_chunks": 10,
+    "naive_full_reindex_embeds": 1195,
+    "embed_savings_pct": 99.16,
+    "payload_patches_for_moves": 62
+  },
+  "janitor_clean": {
+    "injected_orphans": 25,
+    "orphans_deleted": 25,
+    "wall_s": 0.028,
+    "errors": []
+  }
+}

@@ -1,0 +1,63 @@
+<div
+  id="eval-runs-panel"
+  {% if has_active_eval_jobs %}
+    hx-get="/eval?tab=run"
+    hx-trigger="every 2s"
+    hx-swap="outerHTML"
+  {% endif %}
+>
+  {% if error_message %}
+    <div class="alert alert-error">{{ error_message }}</div>
+  {% endif %}
+  {% if info_message %}
+    <div class="alert alert-success">{{ info_message }}</div>
+  {% endif %}
+
+  <div class="card">
+    <h2 class="card-title">Evaluation Jobs ({{ eval_jobs|length }})</h2>
+    {% if eval_jobs %}
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Job ID</th>
+              <th>Kind</th>
+              <th>State</th>
+              <th>Summary</th>
+              <th>Result</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for j in eval_jobs %}
+              <tr>
+                <td class="mono">{{ j.id }}</td>
+                <td><span class="badge badge-neutral">{{ j.kind }}</span></td>
+                <td><span class="badge badge-{{ j.state }}">{{ j.state }}</span></td>
+                <td>
+                  {% if j.error %}
+                    <span style="color: var(--danger);">{{ j.error }}</span>
+                  {% elif j.summary %}
+                    {{ j.summary }}
+                  {% else %}
+                    <span class="muted">Running…</span>
+                  {% endif %}
+                </td>
+                <td>
+                  {% if j.report_id %}
+                    <a href="/eval?tab=reports&report_id={{ j.report_id }}" class="btn btn-sm btn-primary">View Report</a>
+                  {% elif j.output_dataset and j.state == 'succeeded' %}
+                    <a href="/eval?tab=datasets&dataset={{ j.output_dataset }}" class="btn btn-sm">Open Dataset</a>
+                  {% else %}
+                    <span class="muted">—</span>
+                  {% endif %}
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    {% else %}
+      <div class="empty-state">No evaluation or drafting jobs have run in this server session yet.</div>
+    {% endif %}
+  </div>
+</div>

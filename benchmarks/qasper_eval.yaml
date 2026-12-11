@@ -1,0 +1,27 @@
+# Reproducible long-document chunking & retrieval benchmark (AllenAI QASPER v0.3, CC-BY-4.0)
+# Run:
+#   python benchmarks/prepare_datasets.py --datasets qasper
+#   openrag eval run --eval-config benchmarks/qasper_eval.yaml \
+#     --out benchmarks/results/qasper_report.json \
+#     --markdown benchmarks/results/qasper_report.md
+dataset: benchmarks/data/qasper/golden.jsonl
+path: benchmarks/data/qasper/corpus
+chunkers:
+  - section
+  - recursive
+  - fixed
+chunk_sizes:
+  - 256
+  - 512
+models:
+  - openai::text-embedding-3-small@1536
+  - openai::text-embedding-3-large@3072
+token_budget: 1024
+k_values:
+  - 1
+  - 3
+  - 5
+hit_threshold: 0.5
+bootstrap_samples: 1000
+seed: 42
+cache_path: .openrag/eval_cache.db

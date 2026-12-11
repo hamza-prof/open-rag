@@ -697,6 +697,11 @@
           <span class="field-label">Max Upload Size (MiB)</span>
           <input type="number" min="1" name="max_upload_mib" value="{{ form.max_upload_mib }}" class="input">
         </label>
+        <label class="field field-full">
+          <span class="field-label">Default Metadata Tags (optional, comma-separated)</span>
+          <input type="text" name="metadata_tags" value="{{ form.metadata_tags }}" placeholder="e.g. docs, prod, internal" class="input">
+          <span class="field-hint">Static tags attached to every indexed document by DefaultMetadataExtractor.</span>
+        </label>
       </div>
     </div>
 

@@ -1,0 +1,65 @@
+<div id="playground-query-results">
+  {% if query_error %}
+    <div class="alert alert-error">{{ query_error }}</div>
+  {% endif %}
+
+  {% if query_result %}
+    <div class="card">
+      <div class="section-head">
+        <div>
+          <h2 class="card-title">Retrieved Chunks ({{ query_result.hits|length }})</h2>
+          <p class="section-desc">
+            Model: <code class="mono">{{ query_result.embed_model }}</code> ·
+            Latency: <strong>{{ query_result.elapsed_ms }} ms</strong> ·
+            Total Context: <strong>{{ query_result.total_tokens }} tokens</strong>{% if query_result.token_budget %} / {{ query_result.token_budget }} budget{% endif %}
+          </p>
+        </div>
+      </div>
+
+      {% if query_result.hits %}
+        <div class="chunk-cards">
+          {% for hit in query_result.hits %}
+            <article class="chunk-card">
+              <div class="chunk-card-head">
+                <div class="chunk-card-meta">
+                  <span class="badge badge-info">#{{ hit.rank }}</span>
+                  <strong>{{ "%.4f"|format(hit.score) }}</strong>
+                  <div class="score-bar" title="Normalized cosine similarity: {{ '%.4f'|format(hit.score) }}">
+                    <div class="score-bar-fill" style="width: {{ (hit.score * 100)|round(1) }}%;"></div>
+                  </div>
+                  <span class="badge badge-neutral">{{ hit.token_count }} tok</span>
+                  {% if hit.section %}
+                    <span class="badge badge-success">{{ hit.section }}</span>
+                  {% endif %}
+                </div>
+                <div class="chunk-card-links">
+                  {% if hit.doc_id %}
+                    <a href="/documents/{{ hit.doc_id }}" class="mono" style="font-size: 12px;">{{ hit.source or hit.doc_id[:12] }}</a>
+                  {% else %}
+                    <span class="mono muted" style="font-size: 12px;">{{ hit.source }}</span>
+                  {% endif %}
+                </div>
+              </div>
+              <pre class="chunk-body">{{ hit.text }}</pre>
+              <details class="advanced-box" style="margin-top: 8px;">
+                <summary>Chunk ID &amp; Payload Metadata</summary>
+                <div class="mono" style="font-size: 12px; word-break: break-all;">
+                  <div><strong>chunk_id:</strong> {{ hit.chunk_id }}</div>
+                  {% for k, v in hit.payload.items() %}
+                    {% if k != 'text' %}
+                      <div><strong>{{ k }}:</strong> {{ v }}</div>
+                    {% endif %}
+                  {% endfor %}
+                </div>
+              </details>
+            </article>
+          {% endfor %}
+        </div>
+      {% else %}
+        <div class="empty-state">
+          No chunks matched this query{% if qform.filter_path or qform.filter_section or qform.filter_tag %} with the active metadata filters{% endif %}. Make sure documents have been ingested via <a href="/jobs">Jobs</a>.
+        </div>
+      {% endif %}
+    </div>
+  {% endif %}
+</div>

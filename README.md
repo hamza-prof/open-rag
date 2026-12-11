@@ -41,7 +41,7 @@
 
 ## Live Demos
 
-### Terminal CLI (`openrag ingest`, 0-embed re-run no-op, `status`, `dry-run`)
+### Terminal CLI (`openrag ingest`, 0-embed re-run, `clean`, `dry-run --query`, `eval run`)
 
 <p align="center">
   <img src="assets/demo-cli.gif" alt="OpenRAG Live CLI Demo" width="840" />
@@ -49,7 +49,7 @@
 
 > Full HD recording: [assets/demo-cli.mp4](assets/demo-cli.mp4)
 
-### Web Dashboard (`openrag serve` — Upload, Live Jobs, Chunks, Settings, Plugins)
+### Web Dashboard (`openrag serve` — Upload, Jobs, Clean, Playground, Evaluation Studio, Settings)
 
 <p align="center">
   <img src="assets/demo-ui.gif" alt="OpenRAG Web Dashboard Live Demo" width="840" />
@@ -66,7 +66,7 @@ Most RAG stacks glue ad-hoc loaders onto a vector DB and silently re-embed entir
 - **Zero-waste incremental indexing:** Two-level hashing (document SHA-256 + chunk content hash) backed by a SQLite WAL manifest and embedding cache. Re-running `openrag ingest` on unchanged files performs **0 embeds and 0 vector writes**; file renames patch vector payload paths with **0 embeds**; crashes recover cleanly via a self-healing janitor (`openrag clean`).
 - **Swap any component by configuration:** Every stage (`DocumentSource`, `Parser`, `MetadataExtractor`, `Chunker`, `Embedder`, `VectorStore`, `Generator`, `Evaluator`) is a plugin behind an ABC + Protocol interface and shared contract test suite — switch from OpenAI to OpenRouter/Ollama, or from Qdrant to Chroma/pgvector/LanceDB/Milvus/Weaviate/Pinecone, with **zero code changes**.
 - **Built-in retrieval evaluation (`openrag eval`):** Objectively compare chunking strategies and embedding models at equal token budgets (`Hit@B`, `Recall`, `MRR`, `nDCG`, `evidence_split_rate`) with 95% bootstrap confidence intervals, paired A/B comparisons, and CI regression gates.
-- **CLI + FastAPI + Offline Web Dashboard:** Run from the terminal, automate via REST/SSE endpoints, or manage uploads, jobs, documents, chunk inspection, live configuration, and logs in a zero-CDN Jinja2 + HTMX UI.
+- **CLI + FastAPI + Offline Web Dashboard:** Run from the terminal, automate via REST/SSE endpoints, or manage uploads, jobs, janitor cleans, documents, chunk inspection, interactive **Chunk & Retrieval Playground** (`/playground`), **Evaluation Studio** (`/eval`), live configuration, and logs in a zero-CDN Jinja2 + HTMX UI.
 
 ```
 DocumentSource → Parser → MetadataExtractor → Chunker → Embedder → VectorStore
@@ -444,29 +444,68 @@ Start the server with `openrag serve` (default `http://127.0.0.1:8000`). Interac
 | `POST /api/v1/jobs` | Trigger an async ingestion job (`202 Accepted`; body `{"allow_wipe": false}`) |
 | `GET /api/v1/jobs` · `GET /api/v1/jobs/{id}` | List jobs (newest-first) or inspect job state, counts, and errors |
 | `DELETE /api/v1/jobs/{id}` | Cancel an active job cleanly and release locks (`409` if already finished) |
+| `POST /api/v1/clean` | Run the self-healing index janitor on demand (`orphans_deleted`, `backfilled_docs`, `stale_repaired`) |
 | `GET /api/v1/docs` · `GET /api/v1/docs/{id}/chunks` | List indexed documents or inspect stored chunk text, section, and `pos_key` |
+| `POST /api/v1/playground/query` | Live retrieval tester against the configured VectorStore (`top_k`, `token_budget`, canonical metadata filters) |
+| `POST /api/v1/playground/chunk` · `chunk-upload` | In-memory chunking sandbox & `dry-run` passage ranking (paste text, upload file, or scan corpus; zero writes) |
+| `GET/POST /api/v1/eval/datasets` · `validate` · `draft` | Upload, validate, review/approve, or LLM-draft golden JSONL evaluation datasets |
+| `POST/GET /api/v1/eval/runs` · `reports` · `compare` | Run async retrieval sweeps or `--live` evals, export JSON/Markdown reports, and run paired bootstrap A/B tests |
 | `GET /api/v1/config` · `PUT /api/v1/config` | Read active config (secrets masked as `**********`) or hot-reload validated config in memory |
 | `GET /api/v1/plugins` | List all registered plugins across all 8 stages |
 | `GET /api/v1/logs?run_id=...` | Server-Sent Events (SSE) replay + live stream of ingestion progress events |
+
+### Web Dashboard Pages (`openrag serve`)
+
+- **`/` (Overview)** — corpus counts, collection & state path status, recent jobs, **Run Ingest**, and **Run Clean** janitor trigger.
+- **`/playground` (Chunk & Retrieval Playground)** — **Live Retrieval** tab (query indexed chunks with score bars, token budget, and metadata filters) + **Chunk Sandbox (Dry-Run)** tab (visually inspect chunk boundaries, token stats, table/code preservation, and side-by-side query rankings with zero writes).
+- **`/eval` (Evaluation Studio)** — full UI parity for `openrag eval`: upload or LLM-draft golden datasets, validate verbatim quotes, approve `draft` → `reviewed` rows, launch async sweeps or `--live` evals, inspect leaderboards/per-class breakdowns/misses, export JSON/Markdown, and run paired A/B comparisons.
+- **`/jobs`, `/upload`, `/documents`, `/settings`, `/config`, `/plugins`, `/logs`** — end-to-end ingestion operations, chunk inspection, visual + YAML config editors, and live SSE progress logs.
 
 ---
 
 ## Retrieval Evaluation Benchmark
 
-Measured live with `openrag eval run` at an equal **1,024-token retrieval budget** over **37 verbatim-verified questions** drafted via `gpt-4o-mini` across **13 mixed-format documents** (`.md`, `.html`, `.txt`, and Docling `.pdf` tables) with 500 bootstrap resamples and `.openrag/eval_cache.db` (repeat sweep: **0 API cache misses**, deterministic scores):
+All benchmarks below are **100% reproducible** from public datasets using [benchmarks/prepare_datasets.py](benchmarks/prepare_datasets.py) and `openrag eval run` (see [benchmarks/README.md](benchmarks/README.md)).
 
-| Chunker | Embedding Model | Chunks | Avg Tok | Split Rate | Hit@1024 | MRR@1024 | nDCG@1024 |
+### 1. Standard IR Retrieval — BEIR SciFact (1,000 docs · 300 human queries)
+
+Equal **1,024-token budget**, **1,000 bootstrap resamples** (`seed=42`, dataset hash `f5c889130902`):
+
+| Chunker | Embedding Model | Chunks | Avg Tok | Hit@1 | Hit@1024 (95% CI) | MRR@1024 (95% CI) | nDCG@1024 (95% CI) |
 |---|---|---:|---:|---:|---:|---:|---:|
-| `section@256` | `openrouter:nvidia/nemotron-3.5-embed-1b:free` | 23 | 61 | 0.0% | **1.000** | **0.964** [0.91, 1.00] | **0.973** [0.93, 1.00] |
-| `recursive@256/32` | `openrouter:nvidia/nemotron-3.5-embed-1b:free` | 23 | 66 | 0.0% | **1.000** | 0.959 [0.90, 1.00] | 0.969 [0.92, 1.00] |
-| `section@256` | `openai:text-embedding-3-small` | 23 | 61 | 0.0% | **1.000** | 0.941 [0.86, 1.00] | 0.956 [0.89, 1.00] |
-| `recursive@256/32` | `openai:text-embedding-3-small` | 23 | 66 | 0.0% | **1.000** | 0.936 [0.86, 0.99] | 0.952 [0.90, 0.99] |
-| `section@256` | `openai:text-embedding-3-large` | 23 | 61 | 0.0% | **1.000** | 0.938 [0.85, 1.00] | 0.951 [0.88, 1.00] |
-| `semantic@256` | `openrouter:nvidia/nemotron-3.5-embed-1b:free` | 39 | 36 | 0.0% | **1.000** | 0.915 [0.84, 0.99] | 0.936 [0.88, 0.99] |
-| `semantic@256` | `openai:text-embedding-3-large` | 39 | 36 | 0.0% | **1.000** | 0.914 [0.82, 0.99] | 0.932 [0.86, 0.99] |
-| `section@256` | `ollama:nomic-embed-text` (local, free) | 23 | 61 | 0.0% | **1.000** | 0.891 [0.81, 0.96] | 0.917 [0.85, 0.97] |
-| `recursive@256/32` | `ollama:nomic-embed-text` (local, free) | 23 | 66 | 0.0% | **1.000** | 0.862 [0.77, 0.94] | 0.895 [0.82, 0.95] |
-| `fixed@24/0` *(regression control)* | `openai:text-embedding-3-small` | — | — | **78.4%** | — | caught by `assert_eval_passes` | caught by gate |
+| `recursive@512/64` | `openai:text-embedding-3-large` | 1,195 | 282 | **0.823** | 0.903 [0.87, 0.94] | **0.861** [0.83, 0.90] | **0.864** [0.83, 0.90] |
+| `section@512` | `openai:text-embedding-3-large` | 1,087 | 283 | 0.787 | **0.913** [0.88, 0.94] | 0.845 [0.81, 0.88] | 0.856 [0.82, 0.89] |
+| `recursive@512/64` | `openai:text-embedding-3-small` | 1,195 | 282 | 0.753 | 0.873 [0.84, 0.91] | 0.808 [0.77, 0.85] | 0.818 [0.78, 0.86] |
+| `section@512` | `openai:text-embedding-3-small` | 1,087 | 283 | 0.747 | 0.880 [0.85, 0.92] | 0.804 [0.77, 0.84] | 0.817 [0.78, 0.85] |
+
+> **Paired A/B significance (`openrag eval compare`):** Upgrading `text-embedding-3-small` → `text-embedding-3-large` on `recursive@512/64` improves **MRR by `+0.053` (`p = 0.0010`)**, **nDCG by `+0.046` (`p = 0.0010`)**, and **Hit@1024 by `+0.030` (`p = 0.0290`)** — all statistically significant.
+
+### 2. Long-Document Chunking Stress Test — AllenAI QASPER v0.3 (60 full papers · 177 verbatim queries)
+
+Global cross-paper retrieval over **60 full multi-section NLP papers** (`CC-BY-4.0`, dataset hash `6fd73d4f25e7`, equal **1,024-token budget** = `<0.5%` of corpus per query, **1,000 bootstrap resamples**):
+
+| Chunker | Embedding Model | Chunks | Avg Tok | Split Rate | Hit@1 | Hit@1024 (95% CI) | MRR@1024 (95% CI) | nDCG@1024 (95% CI) | Tok IoU |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `recursive@512/64` | `openai:text-embedding-3-large` | 1,121 | 262 | **0.0%** | **0.158** | 0.345 [0.27, 0.41] | **0.224** [0.17, 0.27] | **0.225** [0.17, 0.28] | **0.066** |
+| `fixed@256/32` | `openai:text-embedding-3-large` | 1,831 | 162 | 5.7% | 0.124 | **0.401** [0.33, 0.47] | 0.219 [0.17, 0.27] | 0.224 [0.18, 0.27] | 0.064 |
+| `recursive@256/32` | `openai:text-embedding-3-large` | 1,808 | 165 | 5.7% | 0.124 | 0.390 [0.32, 0.46] | 0.216 [0.17, 0.26] | 0.219 [0.17, 0.27] | 0.061 |
+| `section@256` | `openai:text-embedding-3-large` | 1,692 | 171 | 6.8% | 0.147 | 0.345 [0.28, 0.42] | 0.216 [0.17, 0.27] | 0.218 [0.17, 0.27] | 0.056 |
+| `section@512` | `openai:text-embedding-3-large` | 1,059 | 273 | 1.1% | 0.147 | 0.311 [0.25, 0.38] | 0.213 [0.16, 0.27] | 0.214 [0.17, 0.27] | 0.056 |
+| `recursive@512/64` | `openai:text-embedding-3-small` | 1,121 | 262 | **0.0%** | 0.164 | 0.249 [0.19, 0.31] | 0.200 [0.15, 0.26] | 0.191 [0.14, 0.24] | 0.045 |
+| `recursive@256/32` | `openai:text-embedding-3-small` | 1,808 | 165 | 5.7% | 0.113 | 0.299 [0.24, 0.36] | 0.176 [0.13, 0.22] | 0.182 [0.14, 0.23] | 0.047 |
+
+> **Key takeaways:** Smaller `256`-token chunks pack more distinct passages into a 1,024-token budget (lifting `Hit@1024` from `0.345` → `0.401`), while `512`-token chunks eliminate verbatim evidence splitting (`0.0%` vs `5.7–6.8%`) and lead on `Hit@1` and `nDCG@1024`. Paired bootstrap confirms `text-embedding-3-large` beats `text-embedding-3-small` on `Hit@1024` by **`+0.096` (`p = 0.0030`)** and `Recall@1024` by **`+0.089` (`p = 0.0010`)**.
+
+### 3. Incremental Indexing & Cost-Savings Benchmark (1,000 BEIR SciFact Docs)
+
+Measured via `python benchmarks/run_incremental_bench.py` (`SQLiteStateStore` + `MarkdownParser` + `RecursiveChunker` + `IncrementalIndexer`, full JSON in [benchmarks/results/incremental_report.json](benchmarks/results/incremental_report.json)):
+
+| Workload (1,000 Docs / 1,195 Chunks) | Wall Time | Chunks Embedded | Vector Writes | Savings vs. Naive Re-Index |
+|---|---:|---:|---:|---|
+| **Cold Ingest** (1,000 new docs) | `3.27s` (`306 docs/s`) | 1,195 | 1,195 upserts | Baseline |
+| **No-Op Re-Run** (0 changes) | **`0.143s`** | **0** | **0** | **22.9× faster · 100% embeds saved** |
+| **Incremental Update** (10 edited · 50 moved · 10 deleted) | **`0.184s`** | **10** | 62 move patches | **99.16% embeds saved · 0 re-embeds for moves** |
+| **Janitor Repair (`openrag clean`)** (25 injected orphans) | **`0.028s`** | 0 | 25 orphan deletes | 25/25 orphans cleaned · 0 errors |
 
 Use `assert_eval_passes()` in your pytest suite to fail CI automatically if chunking or embedding changes degrade retrieval quality.
 
@@ -487,4 +526,4 @@ Use `assert_eval_passes()` in your pytest suite to fail CI automatically if chun
 4. **Phase 4 — Enterprise Features:** Auth/RBAC, multi-tenancy, distributed job workers
 5. **Phase 5 — Complete Agentic RAG Platform**
 
-Contributions and new plugin PRs are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) for dev setup, quality gates, and plugin contract tests. Released under the [MIT License](LICENSE).
+Contributions and new plugin PRs are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) and our [Code of Conduct](CODE_OF_CONDUCT.md) for dev setup, quality gates, and plugin contract tests. Released under the [MIT License](LICENSE).

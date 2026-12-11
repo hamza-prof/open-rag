@@ -355,7 +355,7 @@
   }
   document.addEventListener("htmx:beforeSwap", function (evt) {
     var status = evt.detail && evt.detail.xhr ? evt.detail.xhr.status : 0;
-    if (status === 400 || status === 409 || status === 422) {
+    if (status === 400 || status === 409 || status === 422 || status === 502) {
       evt.detail.shouldSwap = true;
       evt.detail.isError = false;
     }

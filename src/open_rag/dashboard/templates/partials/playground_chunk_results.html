@@ -1,0 +1,140 @@
+<div id="playground-chunk-results">
+  {% if chunk_error %}
+    <div class="alert alert-error">{{ chunk_error }}</div>
+  {% endif %}
+
+  {% if chunk_result %}
+    {% if chunk_result.parse_errors %}
+      <div class="alert alert-error">
+        <strong>Parse warnings ({{ chunk_result.parse_errors|length }}):</strong>
+        <ul style="margin: 6px 0 0 18px;">
+          {% for err in chunk_result.parse_errors %}
+            <li class="mono" style="font-size: 12px;">{{ err }}</li>
+          {% endfor %}
+        </ul>
+      </div>
+    {% endif %}
+
+    <div class="card">
+      <div class="section-head">
+        <div>
+          <h2 class="card-title">Chunking Comparison Summary</h2>
+          <p class="section-desc">
+            Parsed <strong>{{ chunk_result.parsed_docs }}</strong> document{{ 's' if chunk_result.parsed_docs != 1 else '' }} in <strong>{{ chunk_result.elapsed_ms }} ms</strong> — zero writes to state DB or vector store.
+          </p>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Setup</th>
+              <th>Chunks</th>
+              <th>Avg Tokens</th>
+              <th>Min</th>
+              <th>Max</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for s in chunk_result.setups %}
+              <tr>
+                <td class="mono"><strong>{{ s.label }}</strong></td>
+                <td>{{ s.num_chunks }}</td>
+                <td>{{ "%.1f"|format(s.avg_tokens) }}</td>
+                <td>{{ s.min_tokens }}</td>
+                <td>{{ s.max_tokens }}</td>
+                <td>
+                  {% if s.error %}
+                    <span class="badge badge-failed">{{ s.error }}</span>
+                  {% else %}
+                    <span class="badge badge-succeeded">OK</span>
+                  {% endif %}
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    {% for s in chunk_result.setups %}
+      <div class="card">
+        <div class="section-head">
+          <div>
+            <h3 class="card-title mono">{{ s.label }}</h3>
+            <p class="section-desc">{{ s.num_chunks }} chunks · avg {{ "%.1f"|format(s.avg_tokens) }} tok (range {{ s.min_tokens }}–{{ s.max_tokens }})</p>
+          </div>
+        </div>
+
+        {% if s.error %}
+          <div class="alert alert-error">{{ s.error }}</div>
+        {% else %}
+          {% if s.rankings %}
+            <div style="margin-bottom: 16px;">
+              <h4 style="margin: 0 0 8px; font-size: 13px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-muted);">
+                In-Memory Query Rankings
+              </h4>
+              {% for r in s.rankings %}
+                <div class="ranking-box">
+                  <div class="ranking-box-head">
+                    <span class="mono"><strong>{{ r.model_version }}</strong></span>
+                    <span class="muted" style="font-size: 12px;">{{ r.elapsed_ms }} ms</span>
+                  </div>
+                  {% if r.error %}
+                    <div class="alert alert-error" style="margin-top: 8px;">{{ r.error }}</div>
+                  {% else %}
+                    {% for p in r.passages %}
+                      <div class="ranking-hit">
+                        <div class="chunk-card-meta">
+                          <span class="badge badge-info">#{{ p.rank }}</span>
+                          <strong>{{ "%.4f"|format(p.score) }}</strong>
+                          <div class="score-bar">
+                            <div class="score-bar-fill" style="width: {{ (p.score * 100)|round(1) }}%;"></div>
+                          </div>
+                          <span class="badge badge-neutral">{{ p.token_count }} tok</span>
+                          {% if p.section %}<span class="badge badge-success">{{ p.section }}</span>{% endif %}
+                          <span class="mono muted" style="font-size: 12px;">{{ p.source }}</span>
+                        </div>
+                        <pre class="chunk-body" style="margin-top: 6px;">{{ p.text }}</pre>
+                      </div>
+                    {% endfor %}
+                  {% endif %}
+                </div>
+              {% endfor %}
+            </div>
+          {% endif %}
+
+          <details open>
+            <summary style="cursor: pointer; font-weight: 600; margin-bottom: 10px;">
+              Visual Chunk Boundaries (showing {{ s.chunks|length }} of {{ s.num_chunks }})
+            </summary>
+            <div class="chunk-cards">
+              {% for ch in s.chunks %}
+                <article class="chunk-card chunk-boundary-{{ loop.index0 % 4 }}">
+                  <div class="chunk-card-head">
+                    <div class="chunk-card-meta">
+                      <span class="badge badge-info">Chunk #{{ ch.index }}</span>
+                      <span class="badge badge-neutral">{{ ch.token_count }} tok · {{ ch.char_count }} chars</span>
+                      {% if ch.section %}<span class="badge badge-success">{{ ch.section }}</span>{% endif %}
+                      {% if ch.has_table %}<span class="badge badge-warning">Table</span>{% endif %}
+                      {% if ch.has_code %}<span class="badge badge-info">Code</span>{% endif %}
+                    </div>
+                    <span class="mono muted" style="font-size: 11px;">{{ ch.source }}</span>
+                  </div>
+                  <pre class="chunk-body">{{ ch.text }}</pre>
+                </article>
+              {% endfor %}
+            </div>
+            {% if s.truncated_chunks > 0 %}
+              <p class="muted" style="margin-top: 8px; font-size: 12px;">
+                … {{ s.truncated_chunks }} additional chunk{{ 's' if s.truncated_chunks != 1 else '' }} omitted from preview.
+              </p>
+            {% endif %}
+          </details>
+        {% endif %}
+      </div>
+    {% endfor %}
+  {% endif %}
+</div>

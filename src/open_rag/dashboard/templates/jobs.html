@@ -6,20 +6,31 @@
     <h1 class="page-title">Ingestion Jobs</h1>
     <p class="page-subtitle">Trigger runs, monitor live progress, and cancel active jobs.</p>
   </div>
-  <form
-    action="/jobs"
-    method="post"
-    hx-post="/jobs"
-    hx-target="#jobs-table-container"
-    hx-swap="outerHTML"
-    class="actions-row"
-  >
-    <label class="checkbox-label" title="Allow deleting more than half of the index">
-      <input type="checkbox" name="allow_wipe" value="true">
-      <span>Allow wipe (&gt;50% deletions)</span>
-    </label>
-    <button type="submit" class="btn btn-primary">Run Ingest</button>
-  </form>
+  <div class="actions-row">
+    <form
+      action="/jobs"
+      method="post"
+      hx-post="/jobs"
+      hx-target="#jobs-table-container"
+      hx-swap="outerHTML"
+      class="actions-row"
+    >
+      <label class="checkbox-label" title="Allow deleting more than half of the index">
+        <input type="checkbox" name="allow_wipe" value="true">
+        <span>Allow wipe (&gt;50% deletions)</span>
+      </label>
+      <button type="submit" class="btn btn-primary">Run Ingest</button>
+    </form>
+    <form
+      action="/clean"
+      method="post"
+      hx-post="/clean"
+      hx-target="#jobs-table-container"
+      hx-swap="outerHTML"
+    >
+      <button type="submit" class="btn" title="Remove orphan vectors, backfill missing, and repair stale runs">Run Clean</button>
+    </form>
+  </div>
 </div>
 {% include "partials/jobs_table.html" %}
 {% endblock %}

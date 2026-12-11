@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import importlib
 import math
+import operator
 from collections.abc import Sequence
+from typing import Any
 
 from open_rag.chunkers.base import _count_tokens
 from open_rag.core import Chunk, Vector
@@ -15,12 +18,20 @@ __all__ = ["InMemoryRetriever", "LiveStoreRetriever"]
 
 
 def _cosine_normalized(a: Sequence[float], b: Sequence[float]) -> float:
-    na = math.sqrt(sum(x * x for x in a))
-    nb = math.sqrt(sum(y * y for y in b))
+    na = math.sqrt(sum(map(operator.mul, a, a)))
+    nb = math.sqrt(sum(map(operator.mul, b, b)))
     if not na or not nb:
         return 0.5
-    raw = sum(x * y for x, y in zip(a, b, strict=False)) / (na * nb)
-    return (raw + 1.0) / 2.0
+    raw = float(sum(map(operator.mul, a, b))) / (na * nb)
+    return max(0.0, min(1.0, (raw + 1.0) / 2.0))
+
+
+def _normalize_vec(v: Sequence[float]) -> tuple[float, ...] | None:
+    norm = math.sqrt(sum(map(operator.mul, v, v)))
+    if not norm:
+        return None
+    inv = 1.0 / norm
+    return tuple(x * inv for x in v)
 
 
 class InMemoryRetriever:
@@ -41,15 +52,57 @@ class InMemoryRetriever:
         self._tokens = [
             c.token_count if c.token_count is not None else _count_tokens(c.text) for c in chunks
         ]
+        self._np: Any = None
+        self._np_matrix: Any = None
+        self._np_zero_mask: Any = None
+        self._unit_vecs: list[tuple[float, ...] | None] = []
+
+        if chunk_vectors:
+            try:
+                np: Any = importlib.import_module("numpy")
+
+                mat = np.asarray([v.values for v in chunk_vectors], dtype=np.float64)
+                norms = np.linalg.norm(mat, axis=1, keepdims=True)
+                zero_mask = norms[:, 0] == 0.0
+                safe_norms = np.where(norms == 0.0, 1.0, norms)
+                self._np = np
+                self._np_matrix = mat / safe_norms
+                self._np_zero_mask = zero_mask
+            except Exception:
+                self._unit_vecs = [_normalize_vec(v.values) for v in chunk_vectors]
 
     async def retrieve(self, query: str, top_k: int) -> list[RetrievedChunk]:
         if not self._chunks or top_k <= 0:
             return []
         (q_vec,) = await self._embedder.embed([query])
-        scored: list[tuple[float, str, int]] = []
-        for idx, (chunk, vec) in enumerate(zip(self._chunks, self._vectors, strict=True)):
-            score = _cosine_normalized(q_vec.values, vec.values)
-            scored.append((score, chunk.chunk_id, idx))
+
+        if self._np is not None and self._np_matrix is not None:
+            np = self._np
+            qv = np.asarray(q_vec.values, dtype=np.float64)
+            q_norm = float(np.linalg.norm(qv))
+            if q_norm == 0.0:
+                scores_list = [0.5] * len(self._chunks)
+            else:
+                dots = self._np_matrix @ (qv / q_norm)
+                norm_scores = np.clip((dots + 1.0) * 0.5, 0.0, 1.0)
+                if self._np_zero_mask is not None:
+                    norm_scores = np.where(self._np_zero_mask, 0.5, norm_scores)
+                scores_list = norm_scores.tolist()
+            scored = [
+                (float(score), self._chunks[idx].chunk_id, idx)
+                for idx, score in enumerate(scores_list)
+            ]
+        else:
+            q_unit = _normalize_vec(q_vec.values)
+            scored = []
+            for idx, (chunk, c_unit) in enumerate(zip(self._chunks, self._unit_vecs, strict=True)):
+                if q_unit is None or c_unit is None:
+                    score = 0.5
+                else:
+                    raw = sum(map(operator.mul, q_unit, c_unit))
+                    score = max(0.0, min(1.0, (raw + 1.0) / 2.0))
+                scored.append((score, chunk.chunk_id, idx))
+
         scored.sort(key=lambda item: (-item[0], item[1]))
         out: list[RetrievedChunk] = []
         for score, _, idx in scored[:top_k]:

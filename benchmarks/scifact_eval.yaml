@@ -1,0 +1,26 @@
+# Reproducible standard IR retrieval benchmark (BEIR SciFact test split — 1,000 docs, 300 queries)
+# Run:
+#   python benchmarks/prepare_datasets.py --datasets scifact
+#   openrag eval run --eval-config benchmarks/scifact_eval.yaml \
+#     --out benchmarks/results/scifact_report.json \
+#     --markdown benchmarks/results/scifact_report.md
+dataset: benchmarks/data/scifact/golden.jsonl
+path: benchmarks/data/scifact/corpus
+chunkers:
+  - recursive
+  - section
+chunk_sizes:
+  - 512
+models:
+  - openai::text-embedding-3-small@1536
+  - openai::text-embedding-3-large@3072
+token_budget: 1024
+k_values:
+  - 1
+  - 3
+  - 5
+  - 10
+hit_threshold: 0.5
+bootstrap_samples: 1000
+seed: 42
+cache_path: .openrag/eval_cache.db

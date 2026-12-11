@@ -1,4 +1,17 @@
 <div id="overview-body">
+  {% if clean_error %}
+    <div class="alert alert-error">{{ clean_error }}</div>
+  {% endif %}
+  {% if clean_report %}
+    <div class="alert {{ 'alert-success' if clean_report.ok else 'alert-error' }}">
+      Janitor clean finished: removed <strong>{{ clean_report.orphans_deleted }}</strong> orphan vectors ·
+      rebuilt <strong>{{ clean_report.backfilled_docs }}</strong> docs ({{ clean_report.backfilled_vectors }} vectors) ·
+      repaired <strong>{{ clean_report.stale_repaired }}</strong> crashed runs.
+      {% if clean_report.errors %}
+        <div class="mono" style="margin-top: 6px; font-size: 12px;">{{ clean_report.errors|join('; ') }}</div>
+      {% endif %}
+    </div>
+  {% endif %}
   <div class="stats-grid">
     <div class="stat-card">
       <div class="stat-label">Indexed Documents</div>
@@ -10,7 +23,9 @@
     <div class="stat-card">
       <div class="stat-label">Stored Chunks</div>
       <div class="stat-value">{{ total_chunks }}</div>
-      <div class="stat-meta">Across all tracked documents</div>
+      <div class="stat-meta">
+        Collection: <span class="mono">{{ collection_name }}</span>
+      </div>
     </div>
     <div class="stat-card">
       <div class="stat-label">Active Pipeline</div>
@@ -20,17 +35,17 @@
       </div>
     </div>
     <div class="stat-card">
-      <div class="stat-label">Latest Job</div>
+      <div class="stat-label">Index Status</div>
       {% if latest_job %}
         <div class="stat-value" style="font-size: 18px;">
           <span class="badge badge-{{ latest_job.state }}">{{ latest_job.state }}</span>
         </div>
         <div class="stat-meta">
-          <a href="/jobs/{{ latest_job.id }}">{{ latest_job.id[:12] }}</a>
+          <a href="/jobs/{{ latest_job.id }}">{{ latest_job.id[:12] }}</a> · State: <span class="mono">{{ state_path }}</span>
         </div>
       {% else %}
-        <div class="stat-value" style="font-size: 18px;">None yet</div>
-        <div class="stat-meta">Click Run Ingest to start</div>
+        <div class="stat-value" style="font-size: 15px;">{{ last_update[:19] if last_update else 'Not indexed yet' }}</div>
+        <div class="stat-meta">State: <span class="mono">{{ state_path }}</span></div>
       {% endif %}
     </div>
   </div>

@@ -72,6 +72,8 @@ class RetrievalEvaluator(Evaluator):
         k_values = sorted(set(self._cfg.k_values))
         fetch_k = max(max(k_values), _FETCH_FLOOR)
         doc_texts = corpus.doc_texts if corpus is not None else {}
+        norm_docs_cache: dict[str, str] = {}
+        span_cache: dict[tuple[str, str], list[tuple[int, int]]] = {}
 
         case_scores: list[CaseScore] = []
         for case in dataset.cases:
@@ -82,6 +84,8 @@ class RetrievalEvaluator(Evaluator):
                 budget_chunks,
                 doc_texts,
                 hit_threshold=self._cfg.hit_threshold,
+                norm_docs=norm_docs_cache,
+                span_cache=span_cache,
             )
 
             k_scores: dict[int, dict[str, float]] = {}
@@ -92,6 +96,8 @@ class RetrievalEvaluator(Evaluator):
                     k_chunks,
                     doc_texts,
                     hit_threshold=self._cfg.hit_threshold,
+                    norm_docs=norm_docs_cache,
+                    span_cache=span_cache,
                 )
                 k_scores[k] = {
                     "hit_rate": hit_rate(k_match.matched_evidence_indices_per_chunk),

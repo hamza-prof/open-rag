@@ -21,10 +21,12 @@ from open_rag.api.routes import (
     allowed_extensions,
     apply_config_update,
     build_pipeline,
+    run_clean_janitor,
     save_uploaded_file,
 )
-from open_rag.api.schemas import JobResponse
+from open_rag.api.schemas import CleanResponse, JobResponse
 from open_rag.indexing.diff import ChunkRef
+from open_rag.pipeline import collection_name
 
 __all__ = ["STATIC_DIR", "TEMPLATES_DIR", "router"]
 
@@ -199,11 +201,16 @@ def _job_list_context(
     return ctx
 
 
-@router.get("/", response_class=HTMLResponse)
-async def overview(request: Request) -> HTMLResponse:
-    rt = _runtime(request)
+def _overview_context(
+    request: Request,
+    rt: AppRuntime,
+    *,
+    clean_report: CleanResponse | None = None,
+    clean_error: str | None = None,
+) -> dict[str, Any]:
     counts = {"total": 0, "committed": 0, "in_progress": 0, "failed": 0}
     total_chunks = 0
+    last_update: str | None = None
     for doc_id in rt.state_store.all_doc_ids():
         rec = rt.state_store.get(doc_id)
         if rec is None:
@@ -212,6 +219,8 @@ async def overview(request: Request) -> HTMLResponse:
         if rec.status in counts:
             counts[rec.status] += 1
         total_chunks += len(rec.chunk_ids)
+        if last_update is None or rec.updated_at > last_update:
+            last_update = rec.updated_at
 
     jobs = [JobResponse.from_job(j) for j in rt.runner.list_jobs()]
     p = rt.settings.pipeline
@@ -220,6 +229,9 @@ async def overview(request: Request) -> HTMLResponse:
         {
             "doc_counts": counts,
             "total_chunks": total_chunks,
+            "state_path": rt.settings.state.path,
+            "collection_name": collection_name(rt.settings),
+            "last_update": last_update,
             "pipeline_summary": {
                 "source": p.source.type,
                 "parser": p.parser.type,
@@ -230,9 +242,61 @@ async def overview(request: Request) -> HTMLResponse:
             "latest_job": jobs[0] if jobs else None,
             "recent_jobs": jobs[:5],
             "has_active_jobs": rt.runner.has_active_jobs(),
+            "clean_report": clean_report,
+            "clean_error": clean_error,
         }
     )
+    return ctx
+
+
+@router.get("/", response_class=HTMLResponse)
+async def overview(request: Request) -> HTMLResponse:
+    rt = _runtime(request)
+    ctx = _overview_context(request, rt)
     return _render(request, "overview.html", "partials/overview_body.html", ctx)
+
+
+@router.post("/clean", response_class=HTMLResponse)
+async def run_clean_action(request: Request) -> HTMLResponse:
+    rt = _runtime(request)
+    target = request.headers.get("HX-Target")
+    try:
+        report = await run_clean_janitor(rt)
+    except HTTPException as exc:
+        if target == "jobs-table-container" and _is_htmx_partial(request):
+            jctx = _job_list_context(request, rt, error_message=f"Clean failed: {exc.detail}")
+            return _render(
+                request,
+                "jobs.html",
+                "partials/jobs_table.html",
+                jctx,
+                status_code=exc.status_code,
+            )
+        octx = _overview_context(request, rt, clean_error=str(exc.detail))
+        return _render(
+            request,
+            "overview.html",
+            "partials/overview_body.html",
+            octx,
+            status_code=exc.status_code,
+        )
+
+    summary = (
+        f"Janitor clean finished: removed {report.orphans_deleted} orphan vectors · "
+        f"rebuilt {report.backfilled_docs} docs ({report.backfilled_vectors} vectors) · "
+        f"repaired {report.stale_repaired} crashed runs."
+    )
+    if target == "jobs-table-container" and _is_htmx_partial(request):
+        jctx = _job_list_context(
+            request,
+            rt,
+            info_message=summary if report.ok else None,
+            error_message="; ".join(report.errors) if report.errors else None,
+        )
+        return _render(request, "jobs.html", "partials/jobs_table.html", jctx)
+
+    octx = _overview_context(request, rt, clean_report=report)
+    return _render(request, "overview.html", "partials/overview_body.html", octx)
 
 
 @router.get("/jobs", response_class=HTMLResponse)
@@ -648,12 +712,12 @@ def _settings_form_defaults(rt: AppRuntime) -> dict[str, Any]:
         "section_max_chunk_size": (
             getattr(chk, "max_chunk_size", 1024) if chk.type == "section" else 1024
         ),
-        "semantic_provider": getattr(chk, "provider", "openrouter")
+        "semantic_provider": getattr(chk, "provider", "openai")
         if chk.type == "semantic"
-        else "openrouter",
-        "semantic_embed_model": getattr(chk, "embed_model", "nvidia/nemotron-3.5-embed-1b:free")
+        else "openai",
+        "semantic_embed_model": getattr(chk, "embed_model", "text-embedding-3-small")
         if chk.type == "semantic"
-        else "nvidia/nemotron-3.5-embed-1b:free",
+        else "text-embedding-3-small",
         "semantic_max_chunk_size": (
             getattr(chk, "max_chunk_size", 1024) if chk.type == "semantic" else 1024
         ),
@@ -756,6 +820,7 @@ def _settings_form_defaults(rt: AppRuntime) -> dict[str, Any]:
         ),
         "pinecone_host": (getattr(st, "host", None) or "") if st.type == "pinecone" else "",
         "pinecone_has_key": st.type == "pinecone" and _has_secret(st, "api_key"),
+        "metadata_tags": ", ".join(getattr(p.metadata, "tags", []) or []),
         "state_path": rt.settings.state.path,
         "max_upload_mib": max(1, rt.settings.api.max_upload_bytes // (1024 * 1024)),
     }
@@ -839,8 +904,8 @@ def _build_settings_payload_from_form(
     elif chunker_type == "semantic":
         chunker_cfg = {
             "type": "semantic",
-            "provider": _fstr(form, "semantic_provider", "openrouter"),
-            "embed_model": _fstr(form, "semantic_embed_model", "nvidia/nemotron-3.5-embed-1b:free"),
+            "provider": _fstr(form, "semantic_provider", "openai"),
+            "embed_model": _fstr(form, "semantic_embed_model", "text-embedding-3-small"),
             "max_chunk_size": _fint(form, "semantic_max_chunk_size", "Semantic max chunk size"),
             "similarity_threshold": _ffloat(
                 form, "semantic_similarity_threshold", "Similarity threshold"
@@ -943,12 +1008,17 @@ def _build_settings_payload_from_form(
     else:
         store_cfg = current["pipeline"]["store"]
 
+    metadata_cfg = dict(current["pipeline"]["metadata"])
+    if metadata_cfg.get("type") == "default" and "metadata_tags" in form:
+        raw_tags = _fstr(form, "metadata_tags")
+        metadata_cfg["tags"] = [t.strip() for t in raw_tags.split(",") if t.strip()]
+
     max_mib = _fint(form, "max_upload_mib", "Max upload size (MiB)")
     return {
         "pipeline": {
             "source": source_cfg,
             "parser": parser_cfg,
-            "metadata": current["pipeline"]["metadata"],
+            "metadata": metadata_cfg,
             "chunker": chunker_cfg,
             "embedder": embedder_cfg,
             "store": store_cfg,

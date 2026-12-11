@@ -75,15 +75,40 @@ def find_chunk_span(chunk_text: str, norm_doc: str) -> list[tuple[int, int]]:
     exact = _find_all_occurrences(norm_chunk, norm_doc)
     if exact:
         return exact
-    # Fallback: longest contiguous matching block (handles minor prefix/joiner differences)
-    matcher = difflib.SequenceMatcher(None, norm_doc, norm_chunk, autojunk=False)
-    blocks = [b for b in matcher.get_matching_blocks() if b.size > 0]
-    if not blocks:
-        return []
-    best = max(blocks, key=lambda b: b.size)
-    if best.size < min(12, len(norm_chunk)):
-        return []
-    return [(best.a, best.a + best.size)]
+
+    # Fast anchor-window fallback: locate a mid/head/tail probe in O(N) via str.find and
+    # run SequenceMatcher only inside the local neighborhood instead of the full paper.
+    clen = len(norm_chunk)
+    probe_len = min(48, max(12, clen // 3))
+    anchors: list[int] = []
+    for offset in (0, max(0, (clen - probe_len) // 2), max(0, clen - probe_len)):
+        probe = norm_chunk[offset : offset + probe_len]
+        if len(probe) >= 12:
+            pos = norm_doc.find(probe)
+            if pos != -1:
+                anchors.append(pos - offset)
+                break
+
+    if anchors:
+        win_start = max(0, anchors[0] - 128)
+        win_end = min(len(norm_doc), anchors[0] + clen + 128)
+        window = norm_doc[win_start:win_end]
+        matcher = difflib.SequenceMatcher(None, window, norm_chunk, autojunk=False)
+        blocks = [b for b in matcher.get_matching_blocks() if b.size > 0]
+        if blocks:
+            best = max(blocks, key=lambda b: b.size)
+            if best.size >= min(12, clen):
+                return [(win_start + best.a, win_start + best.a + best.size)]
+
+    # Last-resort full fallback only for short documents where SequenceMatcher is cheap
+    if len(norm_doc) <= 4000:
+        matcher = difflib.SequenceMatcher(None, norm_doc, norm_chunk, autojunk=False)
+        blocks = [b for b in matcher.get_matching_blocks() if b.size > 0]
+        if blocks:
+            best = max(blocks, key=lambda b: b.size)
+            if best.size >= min(12, clen):
+                return [(best.a, best.a + best.size)]
+    return []
 
 
 def _interval_overlap_chars(a: tuple[int, int], b: tuple[int, int]) -> int:
@@ -124,9 +149,18 @@ def evaluate_case_matches(
     doc_texts: dict[str, str],
     *,
     hit_threshold: float = 0.5,
+    norm_docs: dict[str, str] | None = None,
+    span_cache: dict[tuple[str, str], list[tuple[int, int]]] | None = None,
 ) -> CaseMatchResult:
     """Match ``retrieved`` chunks against ``case.evidence`` using exact span overlap."""
-    norm_docs = {k: normalize_for_match(v) for k, v in doc_texts.items()}
+    nd_map: dict[str, str] = norm_docs if norm_docs is not None else {}
+
+    def _norm_doc(doc_key: str) -> str:
+        cached = nd_map.get(doc_key)
+        if cached is None:
+            cached = normalize_for_match(doc_texts[doc_key])
+            nd_map[doc_key] = cached
+        return cached
 
     # Resolve each retrieved chunk's source against doc_texts
     chunk_resolved_docs: list[str | None] = []
@@ -136,8 +170,15 @@ def evaluate_case_matches(
             resolve_doc_source(ch.source, doc_texts) if doc_texts else (ch.source, None)
         )
         chunk_resolved_docs.append(resolved)
-        if resolved is not None and resolved in norm_docs:
-            chunk_spans_per_chunk.append(find_chunk_span(ch.text, norm_docs[resolved]))
+        if resolved is not None and resolved in doc_texts:
+            cache_key = (resolved, ch.chunk_id)
+            if span_cache is not None and cache_key in span_cache:
+                spans = span_cache[cache_key]
+            else:
+                spans = find_chunk_span(ch.text, _norm_doc(resolved))
+                if span_cache is not None:
+                    span_cache[cache_key] = spans
+            chunk_spans_per_chunk.append(spans)
         else:
             chunk_spans_per_chunk.append([])
 
@@ -154,8 +195,8 @@ def evaluate_case_matches(
         else:
             nq = normalize_for_match(ev.quote)
             ev_norm_quotes.append(nq)
-            if res_doc is not None and res_doc in norm_docs:
-                ev_quote_spans.append(_find_all_occurrences(nq, norm_docs[res_doc]))
+            if res_doc is not None and res_doc in doc_texts:
+                ev_quote_spans.append(_find_all_occurrences(nq, _norm_doc(res_doc)))
             else:
                 ev_quote_spans.append([])
 
@@ -214,7 +255,7 @@ def evaluate_case_matches(
 
     total_retrieved_tokens = unaligned_tokens
     for doc, intervals in merged_by_doc.items():
-        nd = norm_docs[doc]
+        nd = _norm_doc(doc)
         for s, e in intervals:
             total_retrieved_tokens += _count_tokens(nd[s:e])
 
@@ -233,7 +274,7 @@ def evaluate_case_matches(
         target_q = _best_quote_span_for_chunks(q_spans, doc_intervals)
         if target_q is None:
             continue
-        nd = norm_docs[e_doc]
+        nd = _norm_doc(e_doc)
         qs, qe = target_q
         ov_toks = 0
         for ms, me in doc_intervals:
@@ -271,6 +312,7 @@ def compute_evidence_split_rate(cases: list[EvalCase], corpus: EvalCorpus) -> fl
     """Share of quoted evidence items split across 2+ chunks (not intact in any single chunk)."""
     total = 0
     split = 0
+    norm_chunks_by_doc: dict[str, list[str]] = {}
     for case in cases:
         for ev in case.evidence:
             if ev.quote is None:
@@ -282,8 +324,12 @@ def compute_evidence_split_rate(cases: list[EvalCase], corpus: EvalCorpus) -> fl
             if resolved is None:
                 continue
             total += 1
-            chunks = corpus.doc_chunks.get(resolved, [])
-            intact = any(nq in normalize_for_match(c.text) for c in chunks)
+            norm_chunks = norm_chunks_by_doc.get(resolved)
+            if norm_chunks is None:
+                chunks = corpus.doc_chunks.get(resolved, [])
+                norm_chunks = [normalize_for_match(c.text) for c in chunks]
+                norm_chunks_by_doc[resolved] = norm_chunks
+            intact = any(nq in nc for nc in norm_chunks)
             if not intact:
                 split += 1
     if total == 0:

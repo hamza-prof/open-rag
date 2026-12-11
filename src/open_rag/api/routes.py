@@ -18,6 +18,7 @@ from pydantic import BaseModel, SecretStr, ValidationError
 from open_rag.api.events import JobEventBroker
 from open_rag.api.schemas import (
     ChunkResponse,
+    CleanResponse,
     CreateJobRequest,
     DocumentChunksResponse,
     DocumentSummary,
@@ -29,6 +30,7 @@ from open_rag.api.schemas import (
 from open_rag.config.models import AutoParserConfig
 from open_rag.config.settings import Settings
 from open_rag.core import doc_id_from_content
+from open_rag.indexing._errors import CollectionLockedError
 from open_rag.indexing.state import SQLiteStateStore
 from open_rag.interfaces.state import StateStore
 from open_rag.observability.logfire import LogfireRecorder
@@ -44,6 +46,7 @@ __all__ = [
     "build_pipeline",
     "preserve_masked_secrets",
     "router",
+    "run_clean_janitor",
     "save_uploaded_file",
 ]
 
@@ -83,6 +86,7 @@ class AppRuntime:
     broker: JobEventBroker
     metrics: LogfireRecorder | None = None
     upload_dir: Path | None = None
+    eval_jobs: Any = None
 
 
 def _runtime(request: Request) -> AppRuntime:
@@ -296,6 +300,29 @@ async def submit_job(
     pipeline = build_pipeline(rt)
     job = rt.runner.submit(pipeline, allow_wipe=body.allow_wipe)
     return JobResponse.from_job(job)
+
+
+async def run_clean_janitor(rt: AppRuntime) -> CleanResponse:
+    """Run the index janitor on demand, refusing if a job or collection lock is active."""
+    if rt.runner.has_active_jobs():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="cannot run clean while an ingestion job is active",
+        )
+    pipeline = build_pipeline(rt)
+    try:
+        report = await pipeline.clean()
+    except CollectionLockedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
+    return CleanResponse.from_report(report)
+
+
+@router.post("/api/v1/clean", response_model=CleanResponse)
+async def clean_index(request: Request) -> CleanResponse:
+    return await run_clean_janitor(_runtime(request))
 
 
 @router.get("/api/v1/jobs", response_model=list[JobResponse])

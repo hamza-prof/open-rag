@@ -63,3 +63,4 @@ OPENAI_API_KEY=sk-... pytest tests/integration/test_openai_live.py -m "openai"
 - Keep PRs focused on a single feature, plugin, or bug fix.
 - Write failing tests first (TDD) and verify existing contract tests still pass.
 - Never commit `.env`, API keys, or local `.openrag/` state files.
+- Participation in this project is governed by our [Code of Conduct](CODE_OF_CONDUCT.md).

@@ -10,11 +10,16 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
+from open_rag.api.eval_routes import EvalJobManager
+from open_rag.api.eval_routes import router as eval_api_router
 from open_rag.api.events import JobEventBroker
-from open_rag.api.routes import AppRuntime, router
+from open_rag.api.playground_routes import router as playground_api_router
+from open_rag.api.routes import AppRuntime, _package_version, router
 from open_rag.config.settings import Settings, load_settings
 from open_rag.dashboard import STATIC_DIR
 from open_rag.dashboard import router as dashboard_router
+from open_rag.dashboard.eval_routes import router as dashboard_eval_router
+from open_rag.dashboard.playground_routes import router as dashboard_playground_router
 from open_rag.indexing.state import SQLiteStateStore
 from open_rag.interfaces.state import StateStore
 from open_rag.observability.logfire import LogfireRecorder
@@ -73,6 +78,7 @@ def create_app(
         broker = JobEventBroker()
         broker.attach(active_runner)
 
+        eval_jobs = EvalJobManager()
         fastapi_app.state.runtime = AppRuntime(
             settings=active_settings,
             registry=reg,
@@ -82,19 +88,25 @@ def create_app(
             broker=broker,
             metrics=metrics_recorder,
             upload_dir=Path(upload_dir) if upload_dir is not None else None,
+            eval_jobs=eval_jobs,
         )
         try:
             yield
         finally:
+            await eval_jobs.shutdown()
             await active_runner.shutdown()
             if owns_store:
                 rt: AppRuntime = fastapi_app.state.runtime
                 rt.state_store.close()
 
-    fastapi_app = FastAPI(title="OpenRAG API", version="0.1.0", lifespan=lifespan)
+    fastapi_app = FastAPI(title="OpenRAG API", version=_package_version(), lifespan=lifespan)
     fastapi_app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="dashboard-static")
     fastapi_app.include_router(router)
+    fastapi_app.include_router(playground_api_router)
+    fastapi_app.include_router(eval_api_router)
     fastapi_app.include_router(dashboard_router)
+    fastapi_app.include_router(dashboard_playground_router)
+    fastapi_app.include_router(dashboard_eval_router)
     return fastapi_app
 
 

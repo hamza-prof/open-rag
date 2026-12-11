@@ -1,0 +1,230 @@
+{% extends "base.html" %}
+{% block title %}Playground — OpenRAG{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Chunk &amp; Retrieval Playground</h1>
+    <p class="page-subtitle">Test live retrieval against indexed chunks or compare chunking setups in memory (zero writes).</p>
+  </div>
+  <div class="tab-bar" role="tablist">
+    <a
+      href="/playground?tab=query"
+      class="tab-btn{% if active_tab == 'query' %} active{% endif %}"
+      data-tab-link="query"
+    >Live Retrieval</a>
+    <a
+      href="/playground?tab=chunk"
+      class="tab-btn{% if active_tab == 'chunk' %} active{% endif %}"
+      data-tab-link="chunk"
+    >Chunk Sandbox (Dry-Run)</a>
+  </div>
+</div>
+
+{% if active_tab == 'query' %}
+  <div class="card">
+    <div class="section-head">
+      <div>
+        <h2 class="card-title">Query Indexed Chunks</h2>
+        <p class="section-desc">
+          Embeds your query with <strong>{{ active_embedder }}</strong> and searches
+          <strong>{{ active_store }}</strong> collection <code class="mono">{{ active_collection }}</code>.
+        </p>
+      </div>
+      <span class="badge badge-info">Live VectorStore</span>
+    </div>
+
+    <form
+      action="/playground/query"
+      method="post"
+      hx-post="/playground/query"
+      hx-target="#playground-query-results"
+      hx-swap="outerHTML"
+      hx-indicator="#pg-query-spinner"
+    >
+      <div class="form-grid">
+        <label class="field field-full">
+          <span class="field-label">Test Query</span>
+          <input
+            type="text"
+            name="query"
+            value="{{ qform.query }}"
+            placeholder="e.g., How does incremental indexing avoid re-embedding unchanged files?"
+            class="input"
+            required
+          >
+        </label>
+        <label class="field">
+          <span class="field-label">Top K Results</span>
+          <input type="number" name="top_k" min="1" max="50" value="{{ qform.top_k }}" class="input">
+        </label>
+        <label class="field">
+          <span class="field-label">Token Budget Cap (optional)</span>
+          <input
+            type="number"
+            name="token_budget"
+            min="1"
+            value="{{ qform.token_budget }}"
+            placeholder="e.g. 1024 (leave blank for all Top K)"
+            class="input"
+          >
+        </label>
+      </div>
+
+      <details class="advanced-box">
+        <summary>Metadata Filters (canonical filter DSL)</summary>
+        <div class="form-grid">
+          <label class="field">
+            <span class="field-label">Source Path (exact match)</span>
+            <input type="text" name="filter_path" value="{{ qform.filter_path }}" placeholder="e.g. data/guide.md" class="input">
+          </label>
+          <label class="field">
+            <span class="field-label">Section Heading</span>
+            <input type="text" name="filter_section" value="{{ qform.filter_section }}" placeholder="e.g. Architecture" class="input">
+          </label>
+          <label class="field">
+            <span class="field-label">Tag</span>
+            <input type="text" name="filter_tag" value="{{ qform.filter_tag }}" placeholder="e.g. docs" class="input">
+          </label>
+        </div>
+      </details>
+
+      <div class="actions-row" style="margin-top: 14px;">
+        <button type="submit" class="btn btn-primary">Search Chunks</button>
+        <span id="pg-query-spinner" class="htmx-indicator muted">Querying vector store…</span>
+      </div>
+    </form>
+  </div>
+
+  {% include "partials/playground_query_results.html" %}
+{% else %}
+  <div class="card">
+    <div class="section-head">
+      <div>
+        <h2 class="card-title">Chunking Sandbox &amp; Dry-Run</h2>
+        <p class="section-desc">
+          Compare chunkers, token sizes, boundaries, and optional in-memory query rankings — equivalent to <code class="mono">openrag dry-run</code>. Nothing is written to SQLite or your vector DB.
+        </p>
+      </div>
+      <span class="badge badge-success">Zero Writes</span>
+    </div>
+
+    <form
+      action="/playground/chunk"
+      method="post"
+      enctype="multipart/form-data"
+      hx-post="/playground/chunk"
+      hx-target="#playground-chunk-results"
+      hx-swap="outerHTML"
+      hx-encoding="multipart/form-data"
+      hx-indicator="#pg-chunk-spinner"
+    >
+      <div class="form-grid">
+        <label class="field">
+          <span class="field-label">Input Source</span>
+          <select name="input_mode" class="select" data-stage-select="pg-input">
+            <option value="text"{% if cform.input_mode == 'text' %} selected{% endif %}>Paste Sample Text</option>
+            <option value="upload"{% if cform.input_mode == 'upload' %} selected{% endif %}>Upload Test File (in-memory)</option>
+            <option value="doc"{% if cform.input_mode == 'doc' %} selected{% endif %}>Indexed Document ({{ indexed_docs|length }})</option>
+            <option value="source"{% if cform.input_mode == 'source' %} selected{% endif %}>Configured Source Folder (dry-run)</option>
+          </select>
+        </label>
+
+        <label class="field" data-stage-group="pg-input" data-stage-value="text"{% if cform.input_mode != 'text' %} hidden{% endif %}>
+          <span class="field-label">Text Format</span>
+          <select name="text_format" class="select">
+            <option value="markdown"{% if cform.text_format == 'markdown' %} selected{% endif %}>Markdown (.md)</option>
+            <option value="txt"{% if cform.text_format == 'txt' %} selected{% endif %}>Plain Text (.txt)</option>
+            <option value="html"{% if cform.text_format == 'html' %} selected{% endif %}>HTML (.html)</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="stage-panel" data-stage-group="pg-input" data-stage-value="text"{% if cform.input_mode != 'text' %} hidden{% endif %}>
+        <label class="field field-full">
+          <span class="field-label">Sample Content</span>
+          <textarea name="text" rows="9" class="textarea mono">{{ cform.text }}</textarea>
+        </label>
+      </div>
+
+      <div class="stage-panel" data-stage-group="pg-input" data-stage-value="upload"{% if cform.input_mode != 'upload' %} hidden{% endif %}>
+        <label class="field field-full">
+          <span class="field-label">Test File ({{ allowed_exts|join(', ') }})</span>
+          <input type="file" name="sample_file" class="input">
+          <span class="field-hint">Parsed purely in memory; never saved to your corpus or vector store.</span>
+        </label>
+      </div>
+
+      <div class="stage-panel" data-stage-group="pg-input" data-stage-value="doc"{% if cform.input_mode != 'doc' %} hidden{% endif %}>
+        <label class="field field-full">
+          <span class="field-label">Select Indexed Document</span>
+          <select name="doc_id" class="select">
+            <option value="">-- Choose a document --</option>
+            {% for d in indexed_docs %}
+              <option value="{{ d.doc_id }}"{% if cform.doc_id == d.doc_id %} selected{% endif %}>{{ d.path }}</option>
+            {% endfor %}
+          </select>
+        </label>
+      </div>
+
+      <div class="stage-panel" data-stage-group="pg-input" data-stage-value="source"{% if cform.input_mode != 'source' %} hidden{% endif %}>
+        <label class="field field-full">
+          <span class="field-label">Source Folder Override (optional)</span>
+          <input type="text" name="source_path" value="{{ cform.source_path }}" placeholder="Leave blank to use configured pipeline source" class="input">
+        </label>
+      </div>
+
+      <div class="stage-panel">
+        <div class="field-label" style="margin-bottom: 6px;">Chunking Strategies to Compare</div>
+        <div class="checkbox-grid">
+          {% for ch in available_chunkers %}
+            <label class="checkbox-pill">
+              <input type="checkbox" name="chunkers" value="{{ ch }}"{% if ch in cform.chunkers %} checked{% endif %}>
+              <span>{{ ch }}</span>
+            </label>
+          {% endfor %}
+        </div>
+
+        <div class="form-grid" style="margin-top: 12px;">
+          <label class="field">
+            <span class="field-label">Chunk Sizes (comma list of tokens)</span>
+            <input type="text" name="chunk_sizes" value="{{ cform.chunk_sizes }}" placeholder="e.g. 256, 512" class="input" required>
+          </label>
+          <label class="field">
+            <span class="field-label">Overlap Tokens (optional)</span>
+            <input type="number" name="overlap" min="0" value="{{ cform.overlap }}" placeholder="Default: size / 8 (ignored by section/semantic)" class="input">
+          </label>
+          <label class="field">
+            <span class="field-label">Semantic Similarity Threshold (optional)</span>
+            <input type="number" step="0.05" min="0" max="1" name="similarity_threshold" value="{{ cform.similarity_threshold }}" class="input">
+          </label>
+          <label class="field">
+            <span class="field-label">Top K Passages (with test query)</span>
+            <input type="number" name="top_k" min="1" max="20" value="{{ cform.top_k }}" class="input">
+          </label>
+        </div>
+
+        <details class="advanced-box">
+          <summary>Optional: Rank Chunks Against a Test Query (embeds in memory)</summary>
+          <div class="form-grid">
+            <label class="field field-full">
+              <span class="field-label">Test Query</span>
+              <input type="text" name="query" value="{{ cform.query }}" placeholder="Leave blank for chunking-only preview (0 API calls)" class="input">
+            </label>
+            <label class="field field-full">
+              <span class="field-label">Embedding Models (optional comma list: NAME or PROVIDER::NAME@DIM)</span>
+              <input type="text" name="models" value="{{ cform.models }}" placeholder="Default: active configured embedder ({{ active_embedder }})" class="input">
+            </label>
+          </div>
+        </details>
+
+        <div class="actions-row" style="margin-top: 14px;">
+          <button type="submit" class="btn btn-primary">Preview Chunks</button>
+          <span id="pg-chunk-spinner" class="htmx-indicator muted">Chunking documents…</span>
+        </div>
+      </div>
+    </form>
+  </div>
+
+  {% include "partials/playground_chunk_results.html" %}
+{% endif %}
+{% endblock %}

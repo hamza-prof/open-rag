@@ -1,0 +1,109 @@
+<div id="eval-report-detail">
+  {% if selected_report %}
+    <div class="card">
+      <div class="section-head">
+        <div>
+          <h2 class="card-title">Report <span class="mono">{{ selected_report.report_id }}</span></h2>
+          <p class="section-desc">
+            {{ selected_report.num_cases }} cases · {{ selected_report.setups|length }} setup(s) · dataset hash <code class="mono">{{ selected_report.dataset_hash[:12] }}</code>
+          </p>
+        </div>
+        <div class="actions-row">
+          <a href="/api/v1/eval/reports/{{ selected_report.report_id }}/export?format=markdown" class="btn btn-sm" hx-boost="false">Download Markdown</a>
+          <a href="/api/v1/eval/reports/{{ selected_report.report_id }}/export?format=json" class="btn btn-sm" hx-boost="false">Download JSON</a>
+        </div>
+      </div>
+
+      {% if selected_report.errors %}
+        <div class="alert alert-error">
+          <strong>Warnings / Errors:</strong> {{ selected_report.errors|join('; ') }}
+        </div>
+      {% endif %}
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Setup</th>
+              <th>Chunks</th>
+              <th>Avg Tok</th>
+              <th>Split Rate</th>
+              <th>Hit@B</th>
+              <th>Recall@B</th>
+              <th>MRR@B</th>
+              <th>nDCG@B (95% CI)</th>
+              <th>Cache</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for s in selected_report.setups %}
+              <tr>
+                <td class="mono" style="font-size: 12px;"><strong>{{ s.setup_id }}</strong></td>
+                <td>{{ s.num_chunks }}</td>
+                <td>{{ "%.0f"|format(s.avg_chunk_tokens) }}</td>
+                <td>{{ "%.1f%%"|format(s.evidence_split_rate * 100) if s.evidence_split_rate is not none else '—' }}</td>
+                <td>{{ "%.3f"|format(s.budget_metrics['hit_rate'].mean) }}</td>
+                <td>{{ "%.3f"|format(s.budget_metrics['recall'].mean) }}</td>
+                <td>{{ "%.3f"|format(s.budget_metrics['mrr'].mean) }}</td>
+                <td>
+                  <strong>{{ "%.3f"|format(s.budget_metrics['ndcg'].mean) }}</strong>
+                  <span class="muted" style="font-size: 11px;">[{{ "%.2f"|format(s.budget_metrics['ndcg'].ci_low) }}, {{ "%.2f"|format(s.budget_metrics['ndcg'].ci_high) }}]</span>
+                </td>
+                <td class="mono muted" style="font-size: 11px;">{{ s.cache_hits }}h/{{ s.cache_misses }}m</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+
+      {% if selected_report.setups %}
+        {% set top = selected_report.setups[0] %}
+        {% if top.per_class %}
+          <details class="advanced-box" style="margin-top: 14px;" open>
+            <summary>Per-Query-Class Breakdown ({{ top.setup_id }})</summary>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Query Class</th><th>Count</th><th>Hit</th><th>Recall</th><th>MRR</th><th>nDCG</th></tr></thead>
+                <tbody>
+                  {% for qclass, m in top.per_class.items() %}
+                    <tr>
+                      <td><span class="badge badge-neutral">{{ qclass }}</span></td>
+                      <td>{{ m.count|int }}</td>
+                      <td>{{ "%.3f"|format(m.hit_rate) }}</td>
+                      <td>{{ "%.3f"|format(m.recall) }}</td>
+                      <td>{{ "%.3f"|format(m.mrr) }}</td>
+                      <td><strong>{{ "%.3f"|format(m.ndcg) }}</strong></td>
+                    </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+          </details>
+        {% endif %}
+
+        {% if top.cases %}
+          <details class="advanced-box" style="margin-top: 10px;">
+            <summary>Per-Case Inspector — Lowest-nDCG First ({{ top.cases|length }} cases)</summary>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Case</th><th>Class</th><th>Query</th><th>Hit</th><th>MRR</th><th>nDCG</th></tr></thead>
+                <tbody>
+                  {% for cs in top.cases|sort(attribute='budget_ndcg') %}
+                    <tr>
+                      <td class="mono" style="font-size: 11px;">{{ cs.case_id }}</td>
+                      <td><span class="badge badge-neutral">{{ cs.query_class }}</span></td>
+                      <td>{{ cs.query }}</td>
+                      <td>{{ "%.2f"|format(cs.budget_hit) }}</td>
+                      <td>{{ "%.2f"|format(cs.budget_mrr) }}</td>
+                      <td><strong>{{ "%.2f"|format(cs.budget_ndcg) }}</strong></td>
+                    </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+          </details>
+        {% endif %}
+      {% endif %}
+    </div>
+  {% endif %}
+</div>

@@ -1,0 +1,230 @@
+{% extends "base.html" %}
+{% block title %}Evaluation Studio — OpenRAG{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Evaluation Studio</h1>
+    <p class="page-subtitle">Draft and validate golden datasets, run parameter sweeps or live-store evaluations, and compare reports A/B.</p>
+  </div>
+  <div class="tab-bar" role="tablist">
+    <a href="/eval?tab=datasets" class="tab-btn{% if active_tab == 'datasets' %} active{% endif %}">Datasets (Draft &amp; Validate)</a>
+    <a href="/eval?tab=run" class="tab-btn{% if active_tab == 'run' %} active{% endif %}">Run Sweep / Live</a>
+    <a href="/eval?tab=reports" class="tab-btn{% if active_tab == 'reports' %} active{% endif %}">Reports &amp; A/B Compare</a>
+  </div>
+</div>
+
+{% if active_tab == 'datasets' %}
+  {% include "partials/eval_datasets.html" %}
+{% elif active_tab == 'run' %}
+  <div class="card">
+    <div class="section-head">
+      <div>
+        <h2 class="card-title">Launch Retrieval Evaluation</h2>
+        <p class="section-desc">Equivalent to <code class="mono">openrag eval run</code>. Runs asynchronously and saves JSON/Markdown reports.</p>
+      </div>
+    </div>
+
+    {% if not datasets %}
+      <div class="alert alert-info">
+        No golden datasets found yet. Upload or draft a <code class="mono">.jsonl</code> dataset in the <a href="/eval?tab=datasets">Datasets</a> tab first.
+      </div>
+    {% endif %}
+
+    <form
+      action="/eval/run"
+      method="post"
+      hx-post="/eval/run"
+      hx-target="#eval-runs-panel"
+      hx-swap="outerHTML"
+    >
+      <div class="form-grid">
+        <label class="field">
+          <span class="field-label">Golden Dataset</span>
+          <select name="dataset" class="select" required>
+            {% for d in datasets %}
+              <option value="{{ d.name }}"{% if selected_dataset == d.name %} selected{% endif %}>
+                {{ d.name }} ({{ d.reviewed_cases }} reviewed / {{ d.total_cases }} total)
+              </option>
+            {% endfor %}
+          </select>
+        </label>
+        <label class="field">
+          <span class="field-label">Source Folder Override (optional)</span>
+          <input type="text" name="path" placeholder="Default: configured pipeline source" class="input">
+        </label>
+      </div>
+
+      <div class="stage-panel">
+        <div class="field-label" style="margin-bottom: 6px;">Chunkers (in-memory sweep)</div>
+        <div class="checkbox-grid">
+          {% for ch in available_chunkers %}
+            <label class="checkbox-pill">
+              <input type="checkbox" name="chunkers" value="{{ ch }}"{% if ch == default_chunker %} checked{% endif %}>
+              <span>{{ ch }}</span>
+            </label>
+          {% endfor %}
+        </div>
+
+        <div class="form-grid" style="margin-top: 12px;">
+          <label class="field">
+            <span class="field-label">Chunk Sizes (comma list)</span>
+            <input type="text" name="chunk_sizes" value="{{ default_chunk_size }}" placeholder="e.g. 256, 512, 1024" class="input">
+          </label>
+          <label class="field">
+            <span class="field-label">Overlaps (optional comma list)</span>
+            <input type="text" name="overlaps" placeholder="Default: size / 8" class="input">
+          </label>
+          <label class="field field-full">
+            <span class="field-label">Embedding Models (optional comma list: [PROVIDER::]NAME[@DIM])</span>
+            <input type="text" name="models" placeholder="Leave blank to use active configured embedder" class="input">
+          </label>
+          <label class="field">
+            <span class="field-label">Token Budget</span>
+            <input type="number" min="1" name="token_budget" value="1024" class="input">
+          </label>
+          <label class="field">
+            <span class="field-label">Fixed K Cutoffs (comma list)</span>
+            <input type="text" name="k_values" value="1, 3, 5" class="input">
+          </label>
+          <label class="field">
+            <span class="field-label">Span Hit Threshold (0–1)</span>
+            <input type="number" step="0.05" min="0.05" max="1" name="hit_threshold" value="0.5" class="input">
+          </label>
+          <label class="field">
+            <span class="field-label">Bootstrap Resamples</span>
+            <input type="number" min="0" max="5000" name="bootstrap_samples" value="500" class="input">
+          </label>
+        </div>
+
+        <div class="checkbox-grid" style="margin-top: 12px;">
+          <label class="checkbox-label">
+            <input type="checkbox" name="use_cache" value="true" checked>
+            <span>Use SQLite eval embedding cache</span>
+          </label>
+          <label class="checkbox-label">
+            <input type="checkbox" name="include_drafts" value="true">
+            <span>Include draft cases</span>
+          </label>
+          <label class="checkbox-label">
+            <input type="checkbox" name="skip_invalid" value="true">
+            <span>Skip invalid quotes</span>
+          </label>
+          <label class="checkbox-label">
+            <input type="checkbox" name="live" value="true">
+            <span>Evaluate live VectorStore (--live)</span>
+          </label>
+        </div>
+
+        <div class="actions-row" style="margin-top: 14px;">
+          <button type="submit" class="btn btn-primary"{% if not datasets %} disabled{% endif %}>Start Evaluation Run</button>
+        </div>
+      </div>
+    </form>
+  </div>
+
+  {% include "partials/eval_runs.html" %}
+{% else %}
+  <div class="card">
+    <div class="section-head">
+      <div>
+        <h2 class="card-title">Saved Evaluation Reports ({{ reports|length }})</h2>
+        <p class="section-desc">Inspect leaderboards, per-class metrics, and worst-performing queries or download JSON/Markdown.</p>
+      </div>
+    </div>
+
+    {% if reports %}
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Report ID</th>
+              <th>Created</th>
+              <th>Cases</th>
+              <th>Setups</th>
+              <th>Top Setup</th>
+              <th>Top nDCG</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for r in reports %}
+              <tr>
+                <td class="mono">{{ r.report_id }}</td>
+                <td style="font-size: 12px;">{{ r.created_at[:19] }}</td>
+                <td>{{ r.num_cases }}</td>
+                <td>{{ r.num_setups }}</td>
+                <td class="mono" style="font-size: 12px;">{{ r.top_setup or '-' }}</td>
+                <td><strong>{{ "%.3f"|format(r.top_ndcg) if r.top_ndcg is not none else '-' }}</strong></td>
+                <td class="actions-row">
+                  <a
+                    href="/eval?tab=reports&report_id={{ r.report_id }}"
+                    hx-get="/eval/reports/{{ r.report_id }}"
+                    hx-target="#eval-report-detail"
+                    hx-swap="outerHTML"
+                    class="btn btn-sm"
+                  >Inspect</a>
+                  <a href="/api/v1/eval/reports/{{ r.report_id }}/export?format=markdown" class="btn btn-sm" hx-boost="false">MD</a>
+                  <a href="/api/v1/eval/reports/{{ r.report_id }}/export?format=json" class="btn btn-sm" hx-boost="false">JSON</a>
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    {% else %}
+      <div class="empty-state">No evaluation reports saved yet. Run a sweep in the <a href="/eval?tab=run">Run Sweep / Live</a> tab.</div>
+    {% endif %}
+  </div>
+
+  {% include "partials/eval_report_detail.html" %}
+
+  {% if reports %}
+    <div class="card">
+      <div class="section-head">
+        <div>
+          <h2 class="card-title">Paired A/B Comparison (<code class="mono">eval compare</code>)</h2>
+          <p class="section-desc">Run a two-sided paired bootstrap significance test between any two saved reports/setups.</p>
+        </div>
+      </div>
+      <form
+        action="/eval/compare"
+        method="post"
+        hx-post="/eval/compare"
+        hx-target="#eval-compare-result"
+        hx-swap="outerHTML"
+      >
+        <div class="form-grid">
+          <label class="field">
+            <span class="field-label">Baseline Report (A)</span>
+            <select name="report_a" class="select" required>
+              {% for r in reports %}
+                <option value="{{ r.report_id }}"{% if compare_form.report_a == r.report_id %} selected{% endif %}>{{ r.report_id }} — {{ r.top_setup or 'empty' }}</option>
+              {% endfor %}
+            </select>
+          </label>
+          <label class="field">
+            <span class="field-label">Candidate Report (B)</span>
+            <select name="report_b" class="select" required>
+              {% for r in reports %}
+                <option value="{{ r.report_id }}"{% if compare_form.report_b == r.report_id %} selected{% endif %}>{{ r.report_id }} — {{ r.top_setup or 'empty' }}</option>
+              {% endfor %}
+            </select>
+          </label>
+          <label class="field">
+            <span class="field-label">Setup A override (optional)</span>
+            <input type="text" name="setup_a" value="{{ compare_form.setup_a }}" placeholder="Default: top setup in Report A" class="input">
+          </label>
+          <label class="field">
+            <span class="field-label">Setup B override (optional)</span>
+            <input type="text" name="setup_b" value="{{ compare_form.setup_b }}" placeholder="Default: top setup in Report B" class="input">
+          </label>
+        </div>
+        <div class="actions-row" style="margin-top: 12px;">
+          <button type="submit" class="btn btn-primary">Compare A vs B</button>
+        </div>
+      </form>
+      {% include "partials/eval_compare_result.html" %}
+    </div>
+  {% endif %}
+{% endif %}
+{% endblock %}
