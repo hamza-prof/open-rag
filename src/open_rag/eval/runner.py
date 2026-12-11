@@ -62,9 +62,33 @@ def parse_eval_model_spec(spec: str) -> tuple[str | None, str, int | None]:
     return provider, name, int(dim_str)
 
 
-def _chunker_cfg(name: str, size: int, overlap: int | None) -> dict[str, Any]:
+def _chunker_cfg(
+    name: str,
+    size: int,
+    overlap: int | None,
+    *,
+    settings: Settings | None = None,
+) -> dict[str, Any]:
     if name == "section":
         return {"type": name, "max_chunk_size": size}
+    if name == "semantic":
+        cfg: dict[str, Any] = {"type": "semantic", "max_chunk_size": size}
+        if settings is not None:
+            if settings.pipeline.chunker.type == "semantic":
+                cfg = settings.pipeline.chunker.model_dump()
+                cfg["max_chunk_size"] = size
+            elif settings.pipeline.embedder.type in ("ollama", "openai", "openrouter"):
+                emb = settings.pipeline.embedder
+                cfg["provider"] = emb.type
+                cfg["embed_model"] = emb.model
+                if emb.type == "ollama":
+                    cfg["base_url"] = emb.host
+                else:
+                    if emb.base_url is not None:
+                        cfg["base_url"] = emb.base_url
+                    if emb.api_key is not None:
+                        cfg["api_key"] = emb.api_key
+        return cfg
     ov = size // 8 if overlap is None else overlap
     return {"type": name, "chunk_size": size, "overlap": ov}
 
@@ -229,9 +253,9 @@ async def run_eval(
 
             for ch_name in chunker_names:
                 for size in chunk_sizes:
-                    ch_overlaps = [None] if ch_name == "section" else overlaps
+                    ch_overlaps = [None] if ch_name in ("section", "semantic") else overlaps
                     for ov in ch_overlaps:
-                        raw_ch_cfg = _chunker_cfg(ch_name, size, ov)
+                        raw_ch_cfg = _chunker_cfg(ch_name, size, ov, settings=settings)
                         eff_ov = raw_ch_cfg.get("overlap")
                         try:
                             chunker: BaseChunker = registry.build("chunker", ch_name, raw_ch_cfg)

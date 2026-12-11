@@ -347,11 +347,36 @@ def chunk_stats(parsed: list[ParsedDocument], chunker: Any) -> ChunkStats:  # no
     return ChunkStats(len(items), sum(toks) / len(toks), min(toks), max(toks), items)
 
 
-def chunker_config(name: str, size: int, overlap: int | None) -> dict[str, Any]:
-    """Config for chunker ``name`` at ``size`` tokens. ``section`` has no overlap; the others
-    default to an eighth of the size (1024 -> 128, the shipped default)."""
+def chunker_config(
+    name: str,
+    size: int,
+    overlap: int | None,
+    *,
+    settings: Settings | None = None,
+) -> dict[str, Any]:
+    """Config for chunker ``name`` at ``size`` tokens. ``section`` and ``semantic`` have no
+    overlap (they use ``max_chunk_size``); the others default to an eighth of the size
+    (1024 -> 128, the shipped default)."""
     if name == "section":
         return {"type": name, "max_chunk_size": size}
+    if name == "semantic":
+        cfg: dict[str, Any] = {"type": "semantic", "max_chunk_size": size}
+        if settings is not None:
+            if settings.pipeline.chunker.type == "semantic":
+                cfg = settings.pipeline.chunker.model_dump()
+                cfg["max_chunk_size"] = size
+            elif settings.pipeline.embedder.type in ("ollama", "openai", "openrouter"):
+                emb = settings.pipeline.embedder
+                cfg["provider"] = emb.type
+                cfg["embed_model"] = emb.model
+                if emb.type == "ollama":
+                    cfg["base_url"] = emb.host
+                else:
+                    if emb.base_url is not None:
+                        cfg["base_url"] = emb.base_url
+                    if emb.api_key is not None:
+                        cfg["api_key"] = emb.api_key
+        return cfg
     return {"type": name, "chunk_size": size, "overlap": size // 8 if overlap is None else overlap}
 
 
@@ -459,7 +484,9 @@ async def _dry_run(args: argparse.Namespace, settings: Settings, registry: Plugi
         for size in sizes:
             label = f"{name} size={size}"
             try:
-                chunker = registry.build("chunker", name, chunker_config(name, size, args.overlap))
+                chunker = registry.build(
+                    "chunker", name, chunker_config(name, size, args.overlap, settings=settings)
+                )
             except ValidationError as exc:
                 reason = exc.errors()[0]["msg"] if exc.errors() else str(exc)
                 print(f"{label:<32}  skipped: {reason}")
@@ -681,6 +708,10 @@ def _serve(
         raise _UsageError(f"invalid port {args.port}; expected 1..65535")
     import uvicorn
 
+    from open_rag.observability.logfire import configure_runtime
+
+    configure_runtime()
+
     if args.reload:
         os.environ["OPENRAG_CONFIG_PATH"] = str(config_path)
         uvicorn.run("open_rag.api.main:app", host=args.host, port=args.port, reload=True)
@@ -783,6 +814,11 @@ def main(argv: Sequence[str] | None = None, *, registry: PluginRegistry | None =
     if args.command == "eval" and getattr(args, "eval_command", None) is None:
         ap.print_help()
         return 2
+
+    if "PYTEST_CURRENT_TEST" not in os.environ:
+        from open_rag.observability.logfire import configure_runtime
+
+        configure_runtime()
 
     reg = registry if registry is not None else default_registry
     for kind in _KINDS:

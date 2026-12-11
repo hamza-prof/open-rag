@@ -122,8 +122,9 @@ def format_markdown_report(report: EvalReport) -> str:
         split_str = f"{s.evidence_split_rate:.1%}" if s.evidence_split_rate is not None else "n/a"
         iou = s.chunk_metrics.get("token_iou")
         iou_str = f"{iou.mean:.3f}" if iou is not None else "n/a"
+        setup_cell = s.setup_id.replace("|", "\\|")
         lines.append(
-            f"| {s.setup_id} | {s.mode} | {s.num_chunks} | {s.avg_chunk_tokens:.0f} | "
+            f"| {setup_cell} | {s.mode} | {s.num_chunks} | {s.avg_chunk_tokens:.0f} | "
             f"{split_str} | {_fmt_ci(s, 'hit_rate')} | {_fmt_ci(s, 'mrr')} | "
             f"{_fmt_ci(s, 'ndcg')} | {iou_str} |"
         )

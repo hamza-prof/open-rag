@@ -365,3 +365,35 @@ def test_load_eval_config_parses_yaml(tmp_path: Path) -> None:
     assert cfg.chunk_sizes == [256, 512]
     assert cfg.token_budget == 1024
     assert cfg.k_values == [3, 5]
+
+
+async def test_runner_supports_semantic_chunker_sweep(tmp_path: Path) -> None:
+    from open_rag.chunkers.semantic import SemanticChunker
+    from open_rag.config.models import SemanticChunkerConfig
+
+    class _StubSemanticChunker(SemanticChunker):
+        def __init__(self, cfg: SemanticChunkerConfig) -> None:
+            super().__init__(cfg, embed_fn=lambda texts: [[1.0, 0.0] for _ in texts])
+
+    cfg_path, ds_path, _ = _write_corpus_and_config(tmp_path)
+    settings = load_settings(cfg_path)
+    reg = _registry()
+    reg.register("chunker", "semantic", _StubSemanticChunker, SemanticChunkerConfig)
+
+    report = await run_eval(
+        settings,
+        reg,
+        sweep=EvalSweepConfig(
+            dataset=str(ds_path),
+            chunkers=["semantic"],
+            chunk_sizes=[64],
+            overlaps=[0, 16],  # ignored for semantic — only one setup runs
+            cache_path=None,
+            bootstrap_samples=20,
+        ),
+    )
+    assert not report.errors
+    assert len(report.setups) == 1
+    assert report.setups[0].chunker == "semantic"
+    assert report.setups[0].chunk_size == 64
+    assert report.setups[0].overlap is None

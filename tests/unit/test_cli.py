@@ -625,6 +625,7 @@ def test_cosine() -> None:
 
 def test_chunker_config_shapes() -> None:
     assert cli.chunker_config("section", 512, None) == {"type": "section", "max_chunk_size": 512}
+    assert cli.chunker_config("semantic", 512, 64) == {"type": "semantic", "max_chunk_size": 512}
     assert cli.chunker_config("recursive", 512, None) == {
         "type": "recursive", "chunk_size": 512, "overlap": 64,
     }  # fmt: skip
@@ -632,4 +633,27 @@ def test_chunker_config_shapes() -> None:
         "type": "fixed",
         "chunk_size": 512,
         "overlap": 10,
+    }
+
+
+def test_chunker_config_semantic_inherits_embedder_settings(tmp_path: Path) -> None:
+    from open_rag.config.settings import load_settings
+
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(
+        "pipeline:\n"
+        "  source: {type: local, path: ./data}\n"
+        "  parser: {type: auto}\n"
+        "  chunker: {type: recursive, chunk_size: 256, overlap: 32}\n"
+        "  embedder: {type: ollama, host: http://localhost:11434, model: nomic-embed-text}\n"
+        "  store: {type: fake}\n"
+    )
+    settings = load_settings(cfg)
+    out = cli.chunker_config("semantic", 512, None, settings=settings)
+    assert out == {
+        "type": "semantic",
+        "max_chunk_size": 512,
+        "provider": "ollama",
+        "embed_model": "nomic-embed-text",
+        "base_url": "http://localhost:11434",
     }
